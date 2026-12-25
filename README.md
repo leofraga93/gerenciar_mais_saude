@@ -1,59 +1,73 @@
-# Gerenciar Mais Saude
+# Gerenciar Mais Saúde
 
-Landing page inicial do projeto **Gerenciar Mais Saude**, criada para apresentar a proposta da plataforma e iniciar o desafio de desenvolvimento do sistema.
+Plataforma em desenvolvimento para aproximar clínicas e pacientes na pesquisa e contratação de serviços de saúde. O front-end atual apresenta os fluxos de catalogação, credenciamento, agenda, pedidos de exames e cobrança em uma interface dedicada a cada perfil.
 
-## Objetivo de carreira e estudo
+## Status
 
-Este projeto tambem e uma base pratica para **estudo de Prompt Engineering** e aplicacao de **IA no desenvolvimento de software**.
+**Em desenvolvimento.** Esta versão implementa interfaces React, regras de estado no front-end, testes de regressão e documentação técnica. Ainda não há backend conectado: os fluxos operam no front-end, e o backend Spring Boot está em especificação e integração.
 
-Estou utilizando a **IDE Cursor** e comandos orientados por IA para planejar, estruturar e evoluir este projeto, com foco em:
+## Stack
 
-- integrar conhecimentos tecnicos e de produto;
-- acelerar aprendizado em engenharia de comandos para IA;
-- construir repertorio real para evolucao profissional na area.
-
-Este repositorio sera usado como **vitrine de conhecimentos**, demonstrando minha evolucao em:
-
-- Prompt Engineering;
-- AI-assisted development;
-- engenharia de software;
-- front-end moderno;
-- prototipacao rapida e iterativa;
-- boas praticas de documentacao tecnica.
-
-## Sobre o projeto
-
-O Gerenciar Mais Saude conecta **clinicas** e **pacientes** em uma experiencia semelhante a um leilao virtual de servicos de saude:
-
-- as clinicas podem divulgar seus servicos e propostas;
-- os pacientes podem comparar opcoes e escolher a melhor alternativa para seu perfil;
-- a plataforma traz mais clareza na tomada de decisao e ajuda na captacao de novos clientes para as clinicas.
-
-Nesta primeira etapa, o foco e uma landing page simples e responsiva com:
-
-- apresentacao da proposta de valor;
-- beneficios para clinicas e pacientes;
-- metricas de desempenho;
-- depoimentos;
-- botao de acesso ao sistema (atualmente desativado).
-
-## Tecnologias
-
-- React
+- React 19
+- JavaScript
 - Vite
 - Tailwind CSS
+- React Router
+- TanStack React Query
+- Playwright
+- GitHub Actions
 
-## Como executar localmente
+## Arquitetura e decisões técnicas
+
+- Organização por páginas, componentes, hooks, serviços e dados de aplicação.
+- Máquinas de estado para pedidos e exames.
+- Contrato OpenAPI disponível em `docs/api/openapi.yaml`.
+- Especificações funcionais e técnicas versionadas em `docs/specs`.
+- Documentação de evolução da arquitetura e protocolo de homologação em `docs/prd`.
+- Desenvolvimento assistido por IA aplicado à documentação, especificação e implementação.
+
+## Funcionalidades implementadas
+
+- Landing page com seleção de público.
+- Catálogo de serviços com filtros e faixa de preço.
+- Fluxos de cadastro de clínicas e pacientes.
+- Painéis separados para clínica e paciente.
+- Agenda, serviços, perfil e indicadores administrativos.
+- Carrinho de exames, revisão de pedidos e resumos consolidados.
+- Token de presença e acompanhamento de solicitações.
+- Validações de formulários e regras de checkout no front-end.
+
+## Como executar
+
+Pré-requisitos: Node.js e npm.
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
-Depois, abra o endereco exibido no terminal (geralmente `http://localhost:5173`).
+O Vite inicia o projeto em `http://localhost:3000`.
 
-## Proximos passos
+Para build de produção:
 
-- evoluir da landing page para autenticacao de usuarios;
-- criar fluxo inicial para cadastro de clinicas e pacientes;
-- iniciar modulos do sistema de comparacao e gestao de propostas.
+```bash
+npm run build
+npm run preview
+```
+
+## Testes e CI
+
+O projeto possui testes automatizados Playwright em `tests/`.
+
+```bash
+npm test
+npm run verify
+```
+
+`npm run verify` executa testes, lint e build. O workflow de GitHub Actions executa instalação, lint e build a cada push e pull request; a etapa de lint está identificada como “testes” no workflow atual, mas não substitui a suíte Playwright.
+
+## Repositório e contato
+
+- Repositório: https://github.com/leofraga93/gerenciar_mais_saude
+- LinkedIn: https://linkedin.com/in/leofraga93
+
