@@ -1,3 +1,5 @@
+import { readClinicSession } from './clinicSession'
+import { DEMO_CLINICS } from '../data/demoClinics'
 import { CLINIC_SESSION_KEY } from '../constants/clinicStorage'
 import {
   CLINIC_MONTHLY_PLAN_BRL,
@@ -7,7 +9,10 @@ import {
 import { DEFAULT_CLINIC_PROFILE } from '../data/clinicProfileData'
 import { formatCnpj } from '../utils/clinicSignupValidation'
 
-const PROFILE_STORAGE_KEY = 'gerenciar_saude_clinic_profile_v1'
+function profileStorageKey() {
+  const clinic = getRegisteredClinic()
+  return clinic?.demo ? `gerenciar_saude_clinic_profile_v1:${clinic.id}` : 'gerenciar_saude_clinic_profile_v1'
+}
 const CLINIC_REGISTRY_STORAGE_KEY = 'gerenciar_saude_clinics_registry_v1'
 const MOCK_DELAY_MS = 400
 
@@ -88,6 +93,9 @@ function upsertClinicRegistry(clinic) {
  * Persiste no sessionStorage para o dashboard exibir nome e banner até haver API.
  */
 export function registerClinic(payload) {
+  if (DEMO_CLINICS.some(c => c.email === payload.email.trim().toLowerCase())) {
+    return Promise.reject(new Error('Este e-mail é reservado para demonstração.'))
+  }
   const nowIso = new Date().toISOString()
   const record = {
     id: `clinic-mock-${Date.now()}`,
@@ -108,29 +116,44 @@ export function registerClinic(payload) {
     registeredAt: nowIso,
   }
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     setTimeout(() => {
       try {
-        sessionStorage.setItem(CLINIC_SESSION_KEY, JSON.stringify(record))
         upsertClinicRegistry(record)
+        sessionStorage.setItem(CLINIC_SESSION_KEY, JSON.stringify(record))
         resolve(record)
-      } catch {
-        resolve(record)
+      } catch (error) {
+        reject(error)
       }
     }, 600)
   })
 }
 
+export const CLINIC_ACCESS_ERROR = 'Entre com uma clínica vinculada para acessar a agenda.'
+
+export function loginClinic(email) {
+  const normalized = email.trim().toLowerCase()
+  const clinic = DEMO_CLINICS.find(c => c.email === normalized)
+    ?? readClinicRegistry().find(c => !c.demo && c.email?.trim().toLowerCase() === normalized)
+  if (!clinic) throw new Error(CLINIC_ACCESS_ERROR)
+  sessionStorage.setItem(CLINIC_SESSION_KEY, JSON.stringify(clinic))
+  return normalizeClinicTrialState(clinic)
+}
+
+export function requireClinicId() {
+  const clinic = getRegisteredClinic()
+  if (!clinic?.id || clinic.statusAprovacao !== CLINIC_APPROVAL_STATUS.APPROVED) {
+    throw new Error(CLINIC_ACCESS_ERROR)
+  }
+  return clinic.id
+}
+
 /** Lê a clínica credenciada no mock (null se não houver sessão). */
 export function getRegisteredClinic() {
-  try {
-    const raw = sessionStorage.getItem(CLINIC_SESSION_KEY)
-    if (!raw) return null
-    const clinic = JSON.parse(raw)
-    return normalizeClinicTrialState(clinic)
-  } catch {
-    return null
-  }
+  const clinic = readClinicSession()
+  if (!clinic) return null
+  if (clinic.demo) return normalizeClinicTrialState(clinic)
+  return readClinicRegistry().find(c => c.id === clinic.id && c.email === clinic.email) ?? null
 }
 
 /** Atualiza o status de moderação e inicializa trial de 90 dias na primeira aprovação (SPEC-05). */
@@ -186,7 +209,7 @@ export function updateClinicApprovalStatus(clinicId, status) {
 export function getRegisteredClinics() {
   const clinics = readClinicRegistry()
   const activeClinic = getRegisteredClinic()
-  if (activeClinic && !clinics.some((clinic) => clinic.id === activeClinic.id)) {
+  if (activeClinic && !activeClinic.demo && !clinics.some((clinic) => clinic.id === activeClinic.id)) {
     clinics.unshift(activeClinic)
     try {
       writeClinicRegistry(clinics)
@@ -206,10 +229,11 @@ export function clearRegisteredClinic() {
  * O telefone direto do gestor (Etapa 3) NÃO sobrescreve o telefone comercial público da clínica.
  */
 export function getClinicProfile() {
+  const storageKey = profileStorageKey()
   return new Promise((resolve) => {
     setTimeout(() => {
       try {
-        const raw = localStorage.getItem(PROFILE_STORAGE_KEY)
+        const raw = localStorage.getItem(storageKey)
         const clinicSession = getRegisteredClinic()
         let profile = DEFAULT_CLINIC_PROFILE
 
@@ -239,10 +263,11 @@ export function getClinicProfile() {
  * Salva atualizações cadastrais do perfil da clínica.
  */
 export function saveClinicProfile(payload) {
+  const storageKey = profileStorageKey()
   return new Promise((resolve) => {
     setTimeout(() => {
       try {
-        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(payload))
+        localStorage.setItem(storageKey, JSON.stringify(payload))
         resolve(payload)
       } catch (error) {
         console.error('Erro ao salvar perfil da clínica:', error)
@@ -256,10 +281,11 @@ export function saveClinicProfile(payload) {
  * Adiciona uma nova foto à galeria da clínica.
  */
 export function addClinicPhoto(photo) {
+  const storageKey = profileStorageKey()
   return new Promise((resolve) => {
     setTimeout(() => {
       try {
-        const raw = localStorage.getItem(PROFILE_STORAGE_KEY)
+        const raw = localStorage.getItem(storageKey)
         const profile = raw ? JSON.parse(raw) : { ...DEFAULT_CLINIC_PROFILE }
         const photos = profile.photos || []
 
@@ -277,7 +303,7 @@ export function addClinicPhoto(photo) {
           : [newPhoto, ...photos]
 
         const updatedProfile = { ...profile, photos: updatedPhotos }
-        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updatedProfile))
+        localStorage.setItem(storageKey, JSON.stringify(updatedProfile))
         resolve(newPhoto)
       } catch (err) {
         console.error('Erro ao adicionar foto:', err)
@@ -291,17 +317,18 @@ export function addClinicPhoto(photo) {
  * Define uma foto existente como a capa principal da clínica (Fachada exibida aos pacientes).
  */
 export function setClinicCoverPhoto(photoId) {
+  const storageKey = profileStorageKey()
   return new Promise((resolve) => {
     setTimeout(() => {
       try {
-        const raw = localStorage.getItem(PROFILE_STORAGE_KEY)
+        const raw = localStorage.getItem(storageKey)
         const profile = raw ? JSON.parse(raw) : { ...DEFAULT_CLINIC_PROFILE }
         const updatedPhotos = (profile.photos || []).map((p) => ({
           ...p,
           isCover: p.id === photoId,
         }))
         const updatedProfile = { ...profile, photos: updatedPhotos }
-        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updatedProfile))
+        localStorage.setItem(storageKey, JSON.stringify(updatedProfile))
         resolve(updatedProfile)
       } catch {
         resolve(null)
@@ -314,10 +341,11 @@ export function setClinicCoverPhoto(photoId) {
  * Remove uma foto da galeria da clínica.
  */
 export function deleteClinicPhoto(photoId) {
+  const storageKey = profileStorageKey()
   return new Promise((resolve) => {
     setTimeout(() => {
       try {
-        const raw = localStorage.getItem(PROFILE_STORAGE_KEY)
+        const raw = localStorage.getItem(storageKey)
         const profile = raw ? JSON.parse(raw) : { ...DEFAULT_CLINIC_PROFILE }
         let photos = (profile.photos || []).filter((p) => p.id !== photoId)
 
@@ -327,7 +355,7 @@ export function deleteClinicPhoto(photoId) {
         }
 
         const updatedProfile = { ...profile, photos }
-        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updatedProfile))
+        localStorage.setItem(storageKey, JSON.stringify(updatedProfile))
         resolve(true)
       } catch {
         resolve(false)

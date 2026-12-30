@@ -1,3 +1,4 @@
+import { getRegisteredClinic } from '../services/clinicService'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { servicesQueryKey } from '../constants/serviceQueryKeys'
 import {
@@ -9,7 +10,7 @@ import {
 
 export function useServices() {
   return useQuery({
-    queryKey: servicesQueryKey,
+    queryKey: [...servicesQueryKey, getRegisteredClinic()?.id],
     queryFn: getClinicServices,
   })
 }

@@ -16,6 +16,7 @@ export function CatalogFilters({
   periodOptions,
   selectedPeriod,
   onPeriodChange,
+  priceDisabled = false,
   baseMinPrice,
   baseMaxPrice,
   minPrice,
@@ -103,7 +104,7 @@ export function CatalogFilters({
         </div>
 
         {/* Filtro por Faixa de Valor (Slider Duplo + Inputs) */}
-        <div className="lg:col-span-5">
+        <fieldset disabled={priceDisabled} className="min-w-0 lg:col-span-5">
           <PriceRangeFilter
             baseMin={baseMinPrice}
             baseMax={baseMaxPrice}
@@ -112,7 +113,7 @@ export function CatalogFilters({
             onChangeMin={onMinPriceChange}
             onChangeMax={onMaxPriceChange}
           />
-        </div>
+        </fieldset>
       </div>
     </div>
   )

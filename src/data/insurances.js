@@ -21,3 +21,19 @@ export function getInsuranceNames(ids = []) {
     .map((id) => getInsuranceById(id)?.name)
     .filter(Boolean)
 }
+
+// Exclusividade do perfil pessoal. Serviços podem aceitar planos e Particular juntos.
+export function normalizePatientInsuranceIds(ids) {
+  const plans = new Set()
+  for (const value of Array.isArray(ids) ? ids : []) {
+    if (typeof value !== 'string') continue
+    const id = value.startsWith('ins-') ? value : `ins-${value}`
+    if (id !== 'ins-particular' && getInsuranceById(id)) plans.add(id)
+  }
+  return plans.size ? [...plans] : ['ins-particular']
+}
+
+export function togglePatientInsurance(ids, id) {
+  if (id === 'ins-particular') return [id]
+  return normalizePatientInsuranceIds(ids.includes(id) ? ids.filter((plan) => plan !== id) : [...ids, id])
+}

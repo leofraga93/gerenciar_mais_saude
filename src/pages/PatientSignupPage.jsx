@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -11,7 +11,7 @@ import FormField from '../components/common/FormField'
 import PasswordInput from '../components/common/PasswordInput'
 import Toast from '../components/common/Toast'
 import PatientSignupStepper from '../components/patient/PatientSignupStepper'
-import { INSURANCES } from '../data/insurances'
+import { INSURANCES, togglePatientInsurance } from '../data/insurances'
 import { useRegisterPatient } from '../hooks/usePatientProfile'
 import { inputClassName } from '../utils/formUtils'
 import {
@@ -39,6 +39,14 @@ function PatientSignupPage() {
   const navigate = useNavigate()
   const registerMutation = useRegisterPatient()
 
+  const submitting = useRef(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [focusField, setFocusField] = useState(null)
+
+  useEffect(() => {
+    if (focusField) document.getElementById(focusField.id)?.focus()
+  }, [focusField])
+
   const [step, setStep] = useState(1)
   const [formData, setFormData] = useState(INITIAL_FORM)
   const [errors, setErrors] = useState({})
@@ -63,22 +71,15 @@ function PatientSignupPage() {
       formattedValue = formatPhone(value)
     }
 
-    setFormData((prev) => ({
-      ...prev,
-      [field]: formattedValue,
-    }))
-
-    // Se já foi tocado, limpa ou atualiza erro
-    if (touched[field]) {
-      const fieldError = validatePatientSignupField(field, formattedValue, {
-        ...formData,
-        [field]: formattedValue,
-      })
-      setErrors((prev) => ({
-        ...prev,
-        [field]: fieldError,
-      }))
+    const next = { ...formData, [field]: formattedValue }
+    setFormData(next)
+    const updates = {}
+    if (touched[field]) updates[field] = validatePatientSignupField(field, formattedValue, next)
+    if (field === 'password' && (touched.confirmPassword || next.confirmPassword)) {
+      setTouched((prev) => ({ ...prev, confirmPassword: true }))
+      updates.confirmPassword = validatePatientSignupField('confirmPassword', next.confirmPassword, next)
     }
+    setErrors((prev) => ({ ...prev, ...updates }))
   }
 
   const handleBlur = (field) => {
@@ -90,127 +91,53 @@ function PatientSignupPage() {
     }))
   }
 
-  // Toggle de convênios na Etapa 3
   const handleToggleInsurance = (insuranceId) => {
-    setFormData((prev) => {
-      let updated
-
-      if (insuranceId === 'ins-particular') {
-        // Se clicar em Particular, desmarca os outros ou alterna
-        updated = ['ins-particular']
-      } else {
-        const withoutParticular = prev.insuranceIds.filter((id) => id !== 'ins-particular')
-        if (withoutParticular.includes(insuranceId)) {
-          updated = withoutParticular.filter((id) => id !== insuranceId)
-          if (updated.length === 0) {
-            updated = ['ins-particular']
-          }
-        } else {
-          updated = [...withoutParticular, insuranceId]
-        }
-      }
-
-      return {
-        ...prev,
-        insuranceIds: updated,
-      }
-    })
-  }
-
-  // Valida uma etapa específica
-  const validateStep = (stepNumber) => {
-    const stepErrors = validatePatientSignup(formData, stepNumber)
-    const fields = PATIENT_SIGNUP_STEP_FIELDS[stepNumber] || []
-    
-    // Marca campos da etapa como tocados
-    setTouched((prev) => {
-      const nextTouched = { ...prev }
-      fields.forEach((f) => {
-        nextTouched[f] = true
-      })
-      return nextTouched
-    })
-
-    setErrors((prev) => ({
+    setFormData((prev) => ({
       ...prev,
-      ...stepErrors,
+      insuranceIds: togglePatientInsurance(prev.insuranceIds, insuranceId),
     }))
-
-    return Object.keys(stepErrors).length === 0
   }
 
-  // Avançar para próxima etapa
-  const handleNextStep = () => {
-    const isValid = validateStep(step)
-    if (isValid) {
-      setStep((prev) => Math.min(prev + 1, 3))
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-    } else {
-      // Foca no primeiro campo com erro
-      const fields = PATIENT_SIGNUP_STEP_FIELDS[step] || []
-      const firstInvalidField = fields.find((f) => errors[f] || validatePatientSignupField(f, formData[f], formData))
-      if (firstInvalidField) {
-        document.getElementById(firstInvalidField)?.focus()
+  const validateThrough = (lastStep) => {
+    const checked = {}
+    const messages = {}
+    for (let current = 1; current <= lastStep; current += 1) {
+      const issues = validatePatientSignup(formData, current)
+      const fields = PATIENT_SIGNUP_STEP_FIELDS[current]
+      for (const field of fields) {
+        checked[field] = true
+        messages[field] = issues[field] || ''
+      }
+      const invalid = fields.find((field) => issues[field])
+      if (invalid) {
+        setTouched((prev) => ({ ...prev, ...checked }))
+        setErrors((prev) => ({ ...prev, ...messages }))
+        setStep(current)
+        setFocusField({ id: invalid })
+        showToast(`Por favor, corrija as pendências na Etapa ${current}.`, 'error')
+        return false
       }
     }
+    setTouched((prev) => ({ ...prev, ...checked }))
+    setErrors((prev) => ({ ...prev, ...messages }))
+    return true
   }
 
-  const handlePrevStep = () => {
-    setStep((prev) => Math.max(prev - 1, 1))
+  const handleSelectStep = (targetStep) => {
+    if (submitting.current || targetStep === step) return
+    if (targetStep > step && !validateThrough(targetStep - 1)) return
+    setStep(targetStep)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  // Navegação direta pelo Stepper
-  const handleSelectStep = (targetStep) => {
-    if (targetStep < step) {
-      // Pode voltar livremente
-      setStep(targetStep)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-      return
-    }
+  const handleNextStep = () => handleSelectStep(step + 1)
+  const handlePrevStep = () => handleSelectStep(step - 1)
 
-    if (targetStep > step) {
-      // Valida etapa atual antes de avançar livremente
-      const isValid = validateStep(step)
-      if (isValid) {
-        setStep(targetStep)
-        window.scrollTo({ top: 0, behavior: 'smooth' })
-      } else {
-        showToast('Preencha os campos obrigatórios antes de avançar.', 'error')
-      }
-    }
-  }
-
-  // Envio final
   const handleSubmit = async (event) => {
     event.preventDefault()
-
-    // 1. Valida etapas anteriores para garantir que nada foi ignorado
-    for (let s = 1; s <= 3; s += 1) {
-      const stepErrors = validatePatientSignup(formData, s)
-      if (Object.keys(stepErrors).length > 0) {
-        setTouched((prev) => {
-          const nextTouched = { ...prev }
-          PATIENT_SIGNUP_STEP_FIELDS[s].forEach((f) => {
-            nextTouched[f] = true
-          })
-          return nextTouched
-        })
-        setErrors((prev) => ({ ...prev, ...stepErrors }))
-
-        // Fallback automático para a primeira etapa com pendência
-        setStep(s)
-        showToast(`Por favor, corrija as pendências na Etapa ${s}.`, 'error')
-        setTimeout(() => {
-          const firstErr = PATIENT_SIGNUP_STEP_FIELDS[s].find((f) => stepErrors[f])
-          if (firstErr) {
-            document.getElementById(firstErr)?.focus()
-          }
-        }, 100)
-        return
-      }
-    }
-
+    if (submitting.current || !validateThrough(3)) return
+    submitting.current = true
+    setIsSubmitting(true)
     try {
       await registerMutation.mutateAsync({
         fullName: formData.fullName,
@@ -218,18 +145,15 @@ function PatientSignupPage() {
         birthDate: formData.birthDate,
         email: formData.email,
         phone: formData.phone,
-        insuranceIds:
-          formData.insuranceIds && formData.insuranceIds.length > 0
-            ? formData.insuranceIds
-            : ['ins-particular'],
+        insuranceIds: formData.insuranceIds,
         termsAccepted: formData.acceptTerms,
       })
 
       showToast('Cadastro realizado com sucesso!', 'success')
 
       setTimeout(() => {
+        window.sessionStorage.setItem('gms_patient_authenticated', 'true')
         if (window.sessionStorage.getItem(PENDING_ORDER_STORAGE_KEY) === 'true') {
-          window.sessionStorage.setItem('gms_patient_authenticated', 'true')
           navigate('/')
           return
         }
@@ -238,6 +162,8 @@ function PatientSignupPage() {
         })
       }, 700)
     } catch {
+      submitting.current = false
+      setIsSubmitting(false)
       showToast('Não foi possível concluir seu cadastro. Tente novamente.', 'error')
     }
   }
@@ -311,6 +237,8 @@ function PatientSignupPage() {
                     value={formData.fullName}
                     onChange={(e) => handleChange('fullName', e.target.value)}
                     onBlur={() => handleBlur('fullName')}
+                    aria-invalid={Boolean(errors.fullName)}
+                    aria-describedby={errors.fullName ? 'fullName-error' : undefined}
                     className={inputClassName(Boolean(touched.fullName && errors.fullName))}
                   />
                 </FormField>
@@ -335,6 +263,8 @@ function PatientSignupPage() {
                       value={formData.cpf}
                       onChange={(e) => handleChange('cpf', e.target.value)}
                       onBlur={() => handleBlur('cpf')}
+                      aria-invalid={Boolean(errors.cpf)}
+                      aria-describedby={errors.cpf ? 'cpf-error' : undefined}
                       className={inputClassName(Boolean(touched.cpf && errors.cpf))}
                     />
                   </FormField>
@@ -355,6 +285,8 @@ function PatientSignupPage() {
                       value={formData.birthDate}
                       onChange={(e) => handleChange('birthDate', e.target.value)}
                       onBlur={() => handleBlur('birthDate')}
+                      aria-invalid={Boolean(errors.birthDate)}
+                      aria-describedby={errors.birthDate ? 'birthDate-error' : undefined}
                       className={inputClassName(Boolean(touched.birthDate && errors.birthDate))}
                     />
                   </FormField>
@@ -400,6 +332,8 @@ function PatientSignupPage() {
                     value={formData.email}
                     onChange={(e) => handleChange('email', e.target.value)}
                     onBlur={() => handleBlur('email')}
+                    aria-invalid={Boolean(errors.email)}
+                    aria-describedby={errors.email ? 'email-error' : undefined}
                     className={inputClassName(Boolean(touched.email && errors.email))}
                   />
                 </FormField>
@@ -465,6 +399,8 @@ function PatientSignupPage() {
                     value={formData.phone}
                     onChange={(e) => handleChange('phone', e.target.value)}
                     onBlur={() => handleBlur('phone')}
+                    aria-invalid={Boolean(errors.phone)}
+                    aria-describedby={errors.phone ? 'phone-error' : undefined}
                     className={inputClassName(Boolean(touched.phone && errors.phone))}
                   />
                 </FormField>
@@ -518,6 +454,8 @@ function PatientSignupPage() {
                       return (
                         <button
                           key={insurance.id}
+                          aria-pressed={isSelected}
+                          disabled={isSubmitting}
                           type="button"
                           onClick={() => handleToggleInsurance(insurance.id)}
                           className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium transition ${
@@ -543,6 +481,9 @@ function PatientSignupPage() {
                       type="checkbox"
                       required
                       checked={formData.acceptTerms}
+                      disabled={isSubmitting}
+                      aria-invalid={Boolean(errors.acceptTerms)}
+                      aria-describedby={errors.acceptTerms ? 'acceptTerms-error' : undefined}
                       onChange={(e) => handleChange('acceptTerms', e.target.checked)}
                       onBlur={() => handleBlur('acceptTerms')}
                       className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
@@ -578,10 +519,10 @@ function PatientSignupPage() {
 
                   <button
                     type="submit"
-                    disabled={registerMutation.isPending}
+                    disabled={isSubmitting}
                     className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70"
                   >
-                    {registerMutation.isPending ? 'Salvando...' : 'Concluir Cadastro'}
+                    {isSubmitting ? 'Salvando...' : 'Concluir Cadastro'}
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>

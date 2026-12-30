@@ -1,14 +1,8 @@
+import { assertCartOffer, normalizeOfferInsuranceIds, validateCartItem } from './catalogOffers'
+
 export const EXAM_CART_STORAGE_KEY = 'gms_exam_cart'
 
-function getSessionStorage() {
-  if (typeof window === 'undefined') return null
-
-  try {
-    return window.sessionStorage
-  } catch {
-    return null
-  }
-}
+const SAVE_ERROR = 'Não foi possível salvar. Tente novamente.'
 
 function createCartItemId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -18,38 +12,45 @@ function createCartItemId() {
   return `cart-item-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 }
 
+function readCartItems() {
+  const raw = window.sessionStorage.getItem(EXAM_CART_STORAGE_KEY)
+  if (raw === null) return []
+  const items = JSON.parse(raw)
+  if (!Array.isArray(items)) throw new Error(SAVE_ERROR)
+  return items.map((item) => ({
+    ...item,
+    insuranceIds: normalizeOfferInsuranceIds(item.insuranceIds),
+  }))
+}
+
 export function getCartItems() {
-  const storage = getSessionStorage()
-  if (!storage) return []
-
   try {
-    const storedItems = storage.getItem(EXAM_CART_STORAGE_KEY)
-    if (!storedItems) return []
-
-    const parsedItems = JSON.parse(storedItems)
-    return Array.isArray(parsedItems) ? parsedItems : []
+    return readCartItems()
   } catch {
     return []
   }
 }
 
-function saveCartItems(items) {
-  const storage = getSessionStorage()
-  if (!storage) return items
-
+// Uma falha de leitura na mutação nunca deve sobrescrever a lista com uma lista vazia.
+function readForMutation() {
   try {
-    storage.setItem(EXAM_CART_STORAGE_KEY, JSON.stringify(items))
-  } catch (error) {
-    console.error('Não foi possível salvar o carrinho de exames na sessão:', error)
+    return readCartItems()
+  } catch {
+    throw new Error(SAVE_ERROR)
   }
+}
 
-  return items
+function saveCartItems(items) {
+  try {
+    window.sessionStorage.setItem(EXAM_CART_STORAGE_KEY, JSON.stringify(items))
+    return items
+  } catch {
+    throw new Error(SAVE_ERROR)
+  }
 }
 
 export function addCartItem(item) {
-  if (!item?.examId || !item?.examName) {
-    throw new Error('O exame precisa ter examId e examName para entrar no carrinho.')
-  }
+  validateCartItem(item)
 
   const cartItem = {
     ...item,
@@ -61,19 +62,22 @@ export function addCartItem(item) {
     selectedInsuranceId: item.selectedInsuranceId || '',
   }
 
-  return saveCartItems([...getCartItems(), cartItem])
+  return saveCartItems([...readForMutation(), cartItem])
 }
 
 export function updateCartItem(cartItemId, updates) {
-  const updatedItems = getCartItems().map((item) =>
-    item.cartItemId === cartItemId ? { ...item, ...updates, cartItemId } : item
-  )
-
-  return saveCartItems(updatedItems)
+  const items = readForMutation()
+  const index = items.findIndex((item) => item.cartItemId === cartItemId)
+  if (index < 0) throw new Error('Este exame não está mais na lista.')
+  assertCartOffer(items[index])
+  const updated = { ...items[index], ...updates, cartItemId }
+  validateCartItem(updated)
+  items[index] = updated
+  return saveCartItems(items)
 }
 
 export function removeCartItem(cartItemId) {
-  return saveCartItems(getCartItems().filter((item) => item.cartItemId !== cartItemId))
+  return saveCartItems(readForMutation().filter((item) => item.cartItemId !== cartItemId))
 }
 
 export function clearCartItems() {

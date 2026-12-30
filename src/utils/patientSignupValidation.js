@@ -104,19 +104,18 @@ export function isValidBrazilianPhone(value) {
 /**
  * Calcula idade dinamicamente a partir da data de nascimento.
  */
-export function calculateAge(birthDateString) {
-  if (!birthDateString) return 0
-  const birth = new Date(birthDateString)
-  if (Number.isNaN(birth.getTime())) return 0
+export function calculateAge(birthDateString, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDateString)) return null
+  const birth = new Date(`${birthDateString}T00:00:00Z`)
+  if (Number.isNaN(birth.getTime()) || birth.toISOString().slice(0, 10) !== birthDateString) return null
 
-  const today = new Date()
-  let age = today.getFullYear() - birth.getFullYear()
-  const monthDiff = today.getMonth() - birth.getMonth()
-
-  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
-    age -= 1
-  }
-  return age
+  // Comparação civil em MM-DD. Em ano comum, 29/02 só é alcançado em 01/03.
+  const parts = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Bahia', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now)
+  const today = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  const beforeBirthday = `${today.month}-${today.day}` < birthDateString.slice(5)
+  return Number(today.year) - birth.getUTCFullYear() - Number(beforeBirthday)
 }
 
 export function validatePatientSignupField(field, value, form = {}) {
@@ -149,16 +148,13 @@ export function validatePatientSignupField(field, value, form = {}) {
 
     case 'birthDate': {
       if (!str) return 'Informe sua data de nascimento.'
-      const date = new Date(str)
-      if (Number.isNaN(date.getTime())) {
-        return 'Data de nascimento inválida.'
-      }
       const age = calculateAge(str)
+      if (age === null) return 'Informe uma data de nascimento válida.'
       if (age < 18) {
         return 'Você deve ter pelo menos 18 anos para se cadastrar.'
       }
       if (age > 120) {
-        return 'Data de nascimento inválida.'
+        return 'Confira a data de nascimento. A idade máxima é 120 anos.'
       }
       return ''
     }
@@ -184,7 +180,7 @@ export function validatePatientSignupField(field, value, form = {}) {
 
     case 'confirmPassword': {
       if (!str) return 'Confirme sua senha.'
-      if (str !== form.password) {
+      if (value !== form.password) {
         return 'As senhas não coincidem.'
       }
       return ''

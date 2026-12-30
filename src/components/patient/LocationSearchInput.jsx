@@ -1,16 +1,40 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { MapPin } from 'lucide-react'
 import { findMockLocations } from '../../data/locationCatalog'
 
 function LocationSearchInput({ value, onChange }) {
-  const [query, setQuery] = useState(value.label)
-  const [isOpen, setIsOpen] = useState(false)
-  const options = useMemo(() => findMockLocations(query), [query])
+  const [draft, setDraft] = useState(null)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const isOpen = draft !== null
+  const options = findMockLocations(draft ?? '')
+  const active = options[activeIndex]
+
+  const close = () => {
+    setDraft(null)
+    setActiveIndex(0)
+  }
 
   const selectLocation = (location) => {
     onChange(location)
-    setQuery(location.label)
-    setIsOpen(false)
+    close()
+  }
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Escape') close()
+    if (event.key === 'Enter' && isOpen && active) {
+      event.preventDefault()
+      selectLocation(active)
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowDown' ? 1 : -1
+      if (!isOpen) {
+        setDraft('')
+        setActiveIndex(delta === 1 ? 0 : options.length - 1)
+      } else if (options.length) {
+        setActiveIndex((activeIndex + delta + options.length) % options.length)
+      }
+    }
   }
 
   return (
@@ -25,37 +49,45 @@ function LocationSearchInput({ value, onChange }) {
           type="text"
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={isOpen}
+          aria-expanded={isOpen && options.length > 0}
+          aria-activedescendant={isOpen && active ? `location-${active.id}` : undefined}
           aria-controls="patient-location-options"
           autoComplete="off"
-          value={query}
+          value={draft ?? value.label}
           onChange={(event) => {
-            setQuery(event.target.value)
-            setIsOpen(true)
+            setDraft(event.target.value)
+            setActiveIndex(0)
           }}
-          onFocus={() => setIsOpen(true)}
-          onBlur={() => window.setTimeout(() => setIsOpen(false), 120)}
-          placeholder="Digite endereço, bairro ou CEP"
+          onKeyDown={handleKeyDown}
+          onFocus={(event) => event.target.select()}
+          onBlur={close}
+          placeholder="Digite um bairro ou cidade"
           className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-700 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200"
         />
         {isOpen && options.length > 0 && (
           <ul id="patient-location-options" role="listbox" className="absolute z-20 mt-1 max-h-52 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
-            {options.map((location) => (
-              <li key={location.id} role="option" aria-selected={location.id === value.id}>
-                <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => selectLocation(location)} className="w-full rounded-md px-3 py-2 text-left text-sm text-slate-700 hover:bg-emerald-50 focus:bg-emerald-50 focus:outline-none">
-                  {location.label}
-                </button>
+            {options.map((location, index) => (
+              <li
+                key={location.id}
+                id={`location-${location.id}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => selectLocation(location)}
+                className="cursor-pointer rounded-md px-3 py-2 text-sm text-slate-700 hover:bg-emerald-50 aria-selected:bg-emerald-100"
+              >
+                {location.label}
               </li>
             ))}
           </ul>
         )}
-        {isOpen && query.trim() && options.length === 0 && (
+        {isOpen && draft.trim() && options.length === 0 && (
           <p role="status" className="absolute z-20 mt-1 w-full rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-600 shadow-lg">
-            Nenhuma região mock corresponde à busca. Escolha uma das regiões disponíveis.
+            Nenhuma região encontrada. Escolha uma das regiões disponíveis.
           </p>
         )}
       </div>
-      <p className="text-xs text-slate-500">As opções e distâncias desta etapa usam referências locais de demonstração.</p>
+      <p className="text-xs text-slate-500">Escolha uma região da lista para ordenar os exames por proximidade.</p>
     </div>
   )
 }

@@ -1,35 +1,34 @@
+import { readClinicSession } from './clinicSession'
+import { MOCK_SERVICES_CATALOG } from '../data/catalogData'
+import { normalizeOfferInsuranceIds } from '../data/catalogOffers'
 import { DEFAULT_CLINIC_SERVICES } from '../data/services'
 
 const STORAGE_KEY = 'gerenciar_saude_clinic_services_v2'
 const MOCK_DELAY_MS = 300
 
-/**
- * Lê os serviços armazenados ou inicializa com o pré-cadastro padrão de serviços.
- */
-function loadFromStorage() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw === null) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_CLINIC_SERVICES))
-      return DEFAULT_CLINIC_SERVICES
-    }
-    const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed) && parsed.length === 0) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_CLINIC_SERVICES))
-      return DEFAULT_CLINIC_SERVICES
-    }
-    return parsed
-  } catch {
-    return DEFAULT_CLINIC_SERVICES
-  }
+function catalogStorage() {
+  const clinic = readClinicSession()
+  if (!clinic?.demo) return { key: STORAGE_KEY, defaults: DEFAULT_CLINIC_SERVICES }
+  const defaults = MOCK_SERVICES_CATALOG.filter(offer => offer.clinic.id === clinic.id)
+    .map(offer => ({ ...offer, active: true, insuranceIds: normalizeOfferInsuranceIds(offer.insurances) }))
+  return { key: `${STORAGE_KEY}:${clinic.id}`, defaults }
 }
 
-/**
- * Persiste a lista atualizada no localStorage.
- */
-function saveToStorage(services) {
+function loadFromStorage({ key, defaults }) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(services))
+    const raw = localStorage.getItem(key)
+    const parsed = raw && JSON.parse(raw)
+    if (Array.isArray(parsed) && (parsed.length > 0 || key !== STORAGE_KEY)) return parsed
+    localStorage.setItem(key, JSON.stringify(defaults))
+  } catch {
+    return defaults
+  }
+  return defaults
+}
+
+function saveToStorage({ key }, services) {
+  try {
+    localStorage.setItem(key, JSON.stringify(services))
   } catch (err) {
     console.error('Erro ao salvar serviços no localStorage:', err)
   }
@@ -39,9 +38,10 @@ function saveToStorage(services) {
  * Simula GET /clinics/services
  */
 export function getClinicServices() {
+  const storage = catalogStorage()
   return new Promise((resolve) => {
     setTimeout(() => {
-      const services = loadFromStorage()
+      const services = loadFromStorage(storage)
       resolve([...services])
     }, MOCK_DELAY_MS)
   })
@@ -51,10 +51,11 @@ export function getClinicServices() {
  * Restaura / recarrega o pré-cadastro padrão de serviços da clínica.
  */
 export function resetClinicServicesToDefault() {
+  const storage = catalogStorage()
   return new Promise((resolve) => {
     setTimeout(() => {
-      saveToStorage(DEFAULT_CLINIC_SERVICES)
-      resolve([...DEFAULT_CLINIC_SERVICES])
+      saveToStorage(storage, storage.defaults)
+      resolve([...storage.defaults])
     }, MOCK_DELAY_MS)
   })
 }
@@ -64,9 +65,10 @@ export function resetClinicServicesToDefault() {
  * Simula POST / PUT /clinics/services
  */
 export function saveClinicService(payload) {
+  const storage = catalogStorage()
   return new Promise((resolve) => {
     setTimeout(() => {
-      const services = loadFromStorage()
+      const services = loadFromStorage(storage)
       let updatedList = []
       let savedRecord = null
 
@@ -113,7 +115,7 @@ export function saveClinicService(payload) {
         updatedList = [savedRecord, ...services]
       }
 
-      saveToStorage(updatedList)
+      saveToStorage(storage, updatedList)
       resolve(savedRecord)
     }, MOCK_DELAY_MS)
   })
@@ -123,9 +125,10 @@ export function saveClinicService(payload) {
  * Simula PATCH /clinics/services/:id/status
  */
 export function toggleClinicServiceStatus(id) {
+  const storage = catalogStorage()
   return new Promise((resolve) => {
     setTimeout(() => {
-      const services = loadFromStorage()
+      const services = loadFromStorage(storage)
       let updatedService = null
       const updatedList = services.map((item) => {
         if (item.id === id) {
@@ -135,7 +138,7 @@ export function toggleClinicServiceStatus(id) {
         return item
       })
 
-      saveToStorage(updatedList)
+      saveToStorage(storage, updatedList)
       resolve(updatedService)
     }, MOCK_DELAY_MS)
   })
@@ -145,11 +148,12 @@ export function toggleClinicServiceStatus(id) {
  * Simula DELETE /clinics/services/:id
  */
 export function deleteClinicService(id) {
+  const storage = catalogStorage()
   return new Promise((resolve) => {
     setTimeout(() => {
-      const services = loadFromStorage()
+      const services = loadFromStorage(storage)
       const updatedList = services.filter((item) => item.id !== id)
-      saveToStorage(updatedList)
+      saveToStorage(storage, updatedList)
       resolve(true)
     }, MOCK_DELAY_MS)
   })

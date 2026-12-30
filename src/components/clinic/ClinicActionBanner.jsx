@@ -7,6 +7,20 @@ import {
   IconUpload,
 } from '../common/Icons'
 
+export function AppointmentLoadError({ error, onRetry }) {
+  return (
+    <div role="alert">
+      <ClinicActionBanner
+        badge={null}
+        title="Indicadores indisponíveis"
+        description={error?.message || 'Não foi possível carregar os agendamentos.'}
+        actionLabel="Tentar novamente"
+        onAction={() => onRetry()}
+      />
+    </div>
+  )
+}
+
 /**
  * Componente padrão de Banner de Ação Recomendada / Alerta da Clínica.
  * Utilizado nas páginas de Serviços, Perfil e Dashboard para manter consistência visual.
@@ -75,7 +89,7 @@ export default function ClinicActionBanner({
             <IconComponent className="h-5 w-5" />
           </span>
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
+            {badge && <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${badgeClass}`}
               >
@@ -86,7 +100,7 @@ export default function ClinicActionBanner({
                   {badgeDetail}
                 </span>
               ) : null}
-            </div>
+            </div>}
             {title ? (
               <h2 className="text-base font-bold text-slate-900">{title}</h2>
             ) : null}

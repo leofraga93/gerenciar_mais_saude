@@ -1,3 +1,4 @@
+import LogoutButton from '../common/LogoutButton'
 import { getRegisteredClinic } from '../../services/clinicService'
 
 function getInitials(name) {
@@ -17,7 +18,7 @@ function ClinicTopBar({ clinicName, onMenuOpen, onLogout }) {
 
   return (
     <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 md:px-6">
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
           onClick={onMenuOpen}
@@ -52,13 +53,7 @@ function ClinicTopBar({ clinicName, onMenuOpen, onLogout }) {
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onLogout}
-        className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800"
-      >
-        Sair
-      </button>
+      <LogoutButton onLogout={onLogout} />
     </header>
   )
 }

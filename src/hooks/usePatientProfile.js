@@ -1,3 +1,5 @@
+import { clearCartItems } from '../data/cartStore'
+import { EXAM_CART_QUERY_KEY } from './useExamCart'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   clearRegisteredPatient,
@@ -59,8 +61,16 @@ export function useLogoutPatient() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: clearRegisteredPatient,
+    mutationFn: async () => {
+      await clearRegisteredPatient()
+      sessionStorage.removeItem('gms_patient_authenticated')
+      clearCartItems()
+    },
     onSuccess: () => {
+      queryClient.setQueryData(EXAM_CART_QUERY_KEY, [])
+      queryClient.removeQueries({ queryKey: ['patient', 'appointments'] })
+      queryClient.removeQueries({ queryKey: ['patient', 'order-fees'] })
+      queryClient.invalidateQueries({ queryKey: ['landing', 'registered-profiles'] })
       queryClient.setQueryData(PATIENT_QUERY_KEYS.profile, null)
       queryClient.invalidateQueries({ queryKey: PATIENT_QUERY_KEYS.profile })
     },

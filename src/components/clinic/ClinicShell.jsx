@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
-import { Outlet, useNavigate } from 'react-router-dom'
+import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Navigate, Outlet, useNavigate } from 'react-router-dom'
 import brandLogo from '../../assets/logo-500-sem-fundo.png'
-import { clearRegisteredClinic, getRegisteredClinic } from '../../services/clinicService'
+import { CLINIC_ACCESS_ERROR, clearRegisteredClinic, getRegisteredClinic } from '../../services/clinicService'
 import { PATIENT_STORAGE_KEY } from '../../services/patientService'
 import ClinicTopBar from './ClinicTopBar'
 import Sidebar from './Sidebar'
@@ -15,20 +16,25 @@ function ClinicShell() {
   const clinic = getRegisteredClinic()
   const clinicName = clinic?.tradeName ?? 'Sua clínica'
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const patientSession = window.sessionStorage.getItem(PATIENT_STORAGE_KEY)
-      if (patientSession && !clinic) {
-        navigate('/paciente/inicio', {
-          replace: true,
-          state: { alert: 'Acesso restrito. Sua conta tem perfil de paciente.' },
-        })
-      }
+  const queryClient = useQueryClient()
+  if (!clinic) {
+    if (sessionStorage.getItem(PATIENT_STORAGE_KEY)) {
+      return <Navigate to="/paciente/inicio" replace state={{ alert: 'Acesso restrito. Sua conta tem perfil de paciente.' }} />
     }
-  }, [clinic, navigate])
+    return (
+      <main className="mx-auto max-w-xl p-6">
+        <p role="alert">{CLINIC_ACCESS_ERROR}</p>
+        <button type="button" className="mt-4 font-semibold text-emerald-700" onClick={() => navigate('/?nicho=clinica')}>
+          Acessar portal
+        </button>
+      </main>
+    )
+  }
 
   const handleLogout = () => {
     clearRegisteredClinic()
+    queryClient.removeQueries({ queryKey: ['clinic'] })
+    queryClient.removeQueries({ queryKey: ['landing', 'registered-profiles'] })
     navigate('/')
   }
 

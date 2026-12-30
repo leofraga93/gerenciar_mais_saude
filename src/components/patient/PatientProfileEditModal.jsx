@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, X } from 'lucide-react'
 import FormField from '../common/FormField'
 import { inputClassName } from '../../utils/formUtils'
-import { INSURANCES } from '../../data/insurances'
+import { INSURANCES, normalizePatientInsuranceIds, togglePatientInsurance } from '../../data/insurances'
 import {
   formatPhone,
   maskCpf,
@@ -27,11 +27,7 @@ export default function PatientProfileEditModal({
     if (!isOpen || !patient) return
     setEmail(patient.email || '')
     setPhone(patient.phone || '')
-    setInsuranceIds(
-      Array.isArray(patient.insuranceIds) && patient.insuranceIds.length > 0
-        ? patient.insuranceIds
-        : ['ins-particular'],
-    )
+    setInsuranceIds(normalizePatientInsuranceIds(patient.insuranceIds))
     setErrors({})
     setSubmitError('')
   }, [isOpen, patient])
@@ -48,11 +44,7 @@ export default function PatientProfileEditModal({
   if (!isOpen || !patient) return null
 
   const toggleInsurance = (id) => {
-    setInsuranceIds((current) => {
-      const exists = current.includes(id)
-      const next = exists ? current.filter((item) => item !== id) : [...current, id]
-      return next.length > 0 ? next : ['ins-particular']
-    })
+    setInsuranceIds((prev) => togglePatientInsurance(prev, id))
   }
 
   const handleBlur = (field, value) => {

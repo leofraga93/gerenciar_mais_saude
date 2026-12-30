@@ -46,7 +46,7 @@ function OrderSummaryModal({ order, onClose }) {
         )}
 
         <p className="mt-4 text-xs text-slate-500">As solicitações estão aguardando confirmação das clínicas.</p>
-        <button type="button" onClick={onClose} className="mt-5 w-full rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200">Concluir</button>
+        <button type="button" onClick={onClose} className="mt-5 w-full rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200">Voltar ao catálogo</button>
       </section>
     </div>
   )

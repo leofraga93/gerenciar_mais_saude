@@ -29,7 +29,7 @@ function AuthModal({ audience, onClose, onSubmit, onSuccess, onGoToSignup }) {
     return ''
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
     const nextErrors = {
       email: validateEmail(email),
@@ -47,7 +47,12 @@ function AuthModal({ audience, onClose, onSubmit, onSuccess, onGoToSignup }) {
     }
 
     const handleSuccess = onSuccess || onSubmit
-    handleSuccess({ email: email.trim(), password })
+    try {
+      await handleSuccess({ email: email.trim(), password })
+    } catch (error) {
+      setErrors({ email: error.message || 'Não foi possível entrar. Tente novamente.' })
+      emailRef.current?.focus()
+    }
   }
 
   return (
