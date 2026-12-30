@@ -24,3 +24,6 @@ dist-ssr
 *.sw?
 *.hm
 node-compile-cache/
+/test-results/
+/playwright-report/
+/docs/api/openapi.txt
