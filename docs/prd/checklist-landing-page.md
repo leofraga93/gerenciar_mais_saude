@@ -1,6 +1,6 @@
 ### Checklist - Landing Page Hub (Clínicas + Pacientes)
 Base de comparação: `docs/AGENTS.md`, SPEC-04, SPEC-12 e roadmap do projeto.
-Roadmap transversal de evolução: `docs/prd/roadmap-evolucao.md` (itens EVOL-001 a EVOL-021; Google Auth e WhatsApp aguardam EVOL-005; pagamento Pix real aguarda EVOL-014; e-mails automáticos pós-trial em EVOL-019). A taxa única de agendamento de R$ 5,00 por pedido é paga pelo paciente (SPEC-09).
+Roadmap transversal de evolução: `docs/prd/roadmap-evolucao.md` (itens EVOL-001 a EVOL-023; Google Auth e WhatsApp aguardam EVOL-005; pagamento Pix real aguarda EVOL-014; e-mails automáticos pós-trial em EVOL-019; dependentes em EVOL-022; visualização somente leitura do suporte em EVOL-023). A taxa de agendamento de R$ 5,00 **por clínica no pedido (`(orderId, clinicId)`)** é paga pelo paciente (`SPEC-09`).
 
 **Decisão de experiência:** a rota `/` inicia neutra e convidativa, com promessa institucional, escolha explícita entre Paciente e Clínica e elementos globais compartilhados. A escolha troca a área principal por uma experiência B2C ou B2B dedicada. O link **"Quem Somos"** no cabeçalho (extremidade direita) e no rodapé abre a página dedicada `/sobre` (SPEC-12). Busca para terceiros e agendamento no site pertencem à SPEC-06; Google Auth pertence à SPEC-07; credenciamento da clínica pertence à SPEC-05.
 
@@ -37,7 +37,9 @@ Roadmap transversal de evolução: `docs/prd/roadmap-evolucao.md` (itens EVOL-00
 ##### 2.3 Visão Segmentada B2B — Clínica (`activeNiche = 'CLINIC'`)
 *  [x] **Proposta de Valor B2B:** Foco em redução de *no-show*, gestão de agenda e liquidação digital.
 *  [x] **Benefícios Operacionais:** Cards qualitativos sobre agenda, redução de faltas e recebimento. Métricas demonstrativas aparecem somente no estado neutro e são claramente identificadas como ilustrativas; não incluir calculadora de ROI nesta etapa.
-*  [x] **Transparência Comercial B2B (`SPEC-05`):** Informar na visão Clínica os **3 meses (90 dias) de uso gratuito ilimitado** após aprovação e o valor de **R$ 99,00/mês** após o período de experiência.
+*  [x] **Mock v1** — comunicação original dos 90 dias gratuitos implementada.
+*  [ ] **Comunicação B2B revisada** — informar 90 dias de experiência e 9 de extensão sem cobrança, cancelamento sem multa até o dia 99, R$ 99 por unidade/mês desde o dia 100 com autorização inicial e sem cancelamento. Suspender novas reservas no 46º dia de atraso, preservando as confirmadas.
+*  [ ] **Comunicação ao paciente** — apresentar R$ 5 por clínica no pedido e um token por grupo confirmado, inclusive em convênio.
 *  [x] **CTAs Contextualizados B2B:** Botão primário **"Credenciar Minha Clínica"** (`/cadastro-clinica`, fluxo da SPEC-05) e botão secundário **"Acessar Portal"** (abre `AuthModal` no contexto Clínica).
 
 --------------------------------------------------------------------------------
@@ -90,6 +92,6 @@ Na SPEC-04, o carrossel não aparece no estado neutro. A visão Paciente exibe a
 
 #### 5) Mapa Rápido de Status (Visão Executiva)
 *   **Atende:** Base visual e conversão dual, CTAs duplos, modal inteligente, catálogo público com busca multi-critério (Categoria + Convênio + Faixa de Valor), carrossel de depoimentos e rodapé Dark Theme.
-*   **Concluído:** Hub neutro e visões segmentadas (`SPEC-04`); agendamento web e busca para terceiros (`SPEC-06`); página `/sobre` e textos dos 4 passos da jornada do paciente (`SPEC-12`); transparência dos 90 dias gratuitos + R$ 99,00/mês na visão B2B (`SPEC-05`); máquinas de estado, token único por pedido e cobrança única de R$ 5,00 ao paciente com trava de inadimplência (`SPEC-09`).
-*   **Planejado / Futuro:** filtro da vitrine sobre cadastros reais de clínicas (`SPEC-05` / EVOL-006); integrações externas Google Auth e WhatsApp em EVOL-005; chatbot/mascote Zelo em EVOL-018; e-mails automáticos pós-trial em EVOL-019.
+*   **Concluído:** Hub neutro e visões segmentadas (`SPEC-04`); agendamento web e busca para terceiros (`SPEC-06`); página `/sobre` e textos dos 4 passos da jornada do paciente (`SPEC-12`); transparência comercial v1 mock (`SPEC-05`); máquinas de estado e cobrança de R$ 5,00 v1 mock (`SPEC-09`).
+*   **Planejado / Futuro:** atualização de copy/mock para ciclo `90+9+45d` (`SPEC-05`) e taxa/token por `(orderId, clinicId)` (`SPEC-09`); filtro da vitrine sobre cadastros reais de clínicas (`SPEC-05` / `EVOL-006`); integrações externas Google Auth e WhatsApp em `EVOL-005`; chatbot/mascote Zelo em `EVOL-018`; e-mails automáticos no ciclo `90+9` em `EVOL-019`; grade `/admin/clinicas` em `EVOL-021`; dependentes em `EVOL-022`; visualização somente leitura do suporte em `EVOL-023` (`SPEC-14`).
 *   **Fora desta sequência mock-first:** API real de autenticação e pagamento PIX dinâmico.

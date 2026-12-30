@@ -1,10 +1,10 @@
 openapi: 3.0.3
 info:
   title: Gerenciar Mais Saúde API
-  version: 0.3.1
+  version: 0.5.0
   description: |
     Contrato REST entre o front (React) e o backend (Spring Boot + PostgreSQL).
-    Fonte de regras: SPEC-09 (estados, token e taxa única de R$ 5,00 por pedido paga pelo paciente; substitui a SPEC-08), SPEC-06 (pedido em lote), SPEC-05 (credenciamento, moderação e trial de 90 dias + plano R$ 99,00/mês), SPEC-10 (decisões contratuais) e SPEC-13 (arquitetura backend, banco PostgreSQL, upload R2, geocodificação e concorrência).
+    Fonte de regras: SPEC-09 (estados, token e taxa única de R$ 5,00 por clínica no pedido `(orderId, clinicId)` paga pelo paciente; substitui a SPEC-08), SPEC-06 (pedido em lote), SPEC-05 (credenciamento, moderação, validação documental e ciclo 90+9 dias + plano R$ 99,00/mês por unidade + inadimplência 1–45d), SPEC-10 (decisões contratuais), SPEC-13 (arquitetura backend, banco PostgreSQL, upload R2, geocodificação e concorrência) e SPEC-14 (virtualização somente leitura e auditoria do suporte).
 
     **Convenções**
     - Base `/api/v1`. JSON em camelCase. IDs de entidades em UUID, exceto `orderId` (`^ORD-\d{4}-\d{6}$`, ex.: `ORD-2026-000101`).
@@ -14,14 +14,23 @@ info:
     - `clinicId` e `patientId` vêm **sempre do token JWT**, nunca do corpo ou da URL de perfil.
     - Paginação: `page` (base 0) e `size` (máx. 100).
 
-    **Decisões consolidadas (ADRs da SPEC-10 e SPEC-13)**
+    **Decisões consolidadas (ADRs da SPEC-10, SPEC-13 e revisão 2026-12-17)**
     - ADR 1: Valores monetários trafegam em reais decimais (`number`, sem sufixo `*Cents`), alinhados à SPEC-09.
     - ADR 2: Sessão web mantém `accessToken` exclusivamente em memória (`expiresIn: 3600`, sem cookie HttpOnly). `refreshToken` e `POST /auth/refresh` aplicam-se apenas a clientes `X-Client-Type: MOBILE`.
-    - ADR 3: Catálogo público (`GET /catalog/offers`) retorna apenas serviços ativos de clínicas com status `APROVADO` (resolve `EVOL-006` no servidor).
+    - ADR 3: Catálogo público (`GET /catalog/offers`) retorna apenas serviços ativos de clínicas com status `APROVADO` e assinatura em TRIAL, TRIAL_GRACE_PERIOD, ACTIVE_SUBSCRIPTION ou PAST_DUE (resolve `EVOL-006` no servidor).
     - ADR 4: `orderId` sequencial legível por ano (`ORD-AAAA-NNNNNN`), gerado atomicamente pelo backend.
     - ADR 5: Exemplos completos incluídos nos endpoints principais para validação e mock sem estado via Stoplight Prism CLI.
-    - SPEC-13: Upload de fotos via Cloudflare R2 (protocolo S3-compatível / MinIO em dev), aceitando apenas JPEG/JPG, PNG e WebP (validação por magic bytes, sem SVG, máx. 5 MB, máx. 10 fotos/clínica); agenda dinâmica de 30 min com capacidade configurável (`defaultSlotCapacity`/`slotCapacity`, reserva em `SOLICITADO`); geocodificação ViaCEP + Nominatim com cache em PostgreSQL.
-    - EVOL-014 / EVOL-017 / EVOL-019..021: Pix dinâmico real por PSP, cobrança recorrente por gateway do plano R$ 99,00/mês, disparo automático de e-mails, modo `FULL_AMOUNT` com repasse/estorno, relatório trimestral e dashboards multi-clínica pertencem às etapas pós-Fase 1 no Roadmap.
+    - SPEC-13: Upload de fotos via Cloudflare R2 (protocolo S3-compatível / MinIO em dev), aceitando apenas JPEG/JPG, PNG e WebP (validação por magic bytes, sem SVG, máx. 5 MB, máx. 10 fotos/clínica); documentos cadastrais (`verification_documents`) em bucket/prefixo privado R2/MinIO aceitando JPEG/JPG, PNG, WebP e PDF (validação por magic bytes, sem SVG); agenda dinâmica de 30 min com capacidade configurável (`defaultSlotCapacity`/`slotCapacity`, reserva em `SOLICITADO`); geocodificação ViaCEP + Nominatim com cache em PostgreSQL.
+    Revisão de 22/12/2026 (v0.5.0, SPEC-26). Mudança incompatível na recepção.
+    Consultar primeiro POST /clinics/me/check-in/preview com token. POST /clinics/me/check-in
+    exige token e items com identificação e ação por agendamento. O fluxo manual permanece separado.
+    Revisão de 17/12/2026 elevada de v0.3.2 para v0.4.0. Incompatibilidades frente à v0.3.1:
+    - POST /orders/{orderId}/fee/pay → POST /orders/{orderId}/clinics/{clinicId}/fee/pay e POST /admin/order-fees/{orderId}/waive → POST /admin/order-fees/{orderId}/clinics/{clinicId}/waive.
+    - Order substitui checkInToken, tokenIssuedAt e orderFee por clinicTokens[] e orderFees[] com clinicId e clinicName.
+    - ClinicSubscriptionStatus remove TRIAL_EXPIRED e inclui TRIAL_GRACE_PERIOD, PAST_DUE, SUSPENSO e CANCELLED.
+    - OrderItemRequest exige número e validade da carteirinha em CONVENIO. Validade anterior ao exame gera erro por item em 200 na pré-validação e 422 na criação.
+    Cada item admite beneficiário eventual. O titular conserva contato, taxa e token por clínica.
+    - EVOL-014 / EVOL-017 / EVOL-019..023: Pix dinâmico real por PSP, cobrança recorrente por gateway do plano R$ 99,00/mês, disparo automático de e-mails, modo `FULL_AMOUNT` com repasse/estorno, relatório trimestral, dashboards multi-clínica, dependentes formais e UI de virtualização pertencem às respectivas frentes no Roadmap.
 servers:
   - url: http://localhost:8080/api/v1
     description: Desenvolvimento local
@@ -198,11 +207,34 @@ paths:
               schema: { $ref: '#/components/schemas/Patient' }
         '422': { $ref: '#/components/responses/Unprocessable' }
 
+  /patients/me/documents:
+    post:
+      tags: [Patients]
+      summary: 'Envia documento de identificação para conferência (ex.: correção de CPF)'
+      description: 'Perfil: ROLE_USUARIO. Aceita imagens (JPEG/JPG, PNG, WebP) e PDF, validados por magic bytes (SVG proibido). Armazenado em bucket/prefixo privado no Cloudflare R2 (MinIO em dev) na tabela `verification_documents`, sujeito à conferência manual por `ROLE_ADMIN` e descarte pós-verificação conforme LGPD.'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, docType]
+              properties:
+                file: { type: string, format: binary }
+                docType: { $ref: '#/components/schemas/VerificationDocumentType' }
+      responses:
+        '201':
+          description: Documento registrado para conferência
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationDocument' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
   /patients/me/orders:
     get:
       tags: [Patients]
       summary: Pedidos do paciente, agrupados por orderId
-      description: 'Perfil: ROLE_USUARIO. Inclui o `checkInToken` do pedido quando existir.'
+      description: 'Perfil: ROLE_USUARIO. Inclui `clinicTokens` e `orderFees` independentes por clínica `(orderId, clinicId)`.'
       parameters:
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Size' }
@@ -220,18 +252,23 @@ paths:
                 content:
                   - orderId: ORD-2026-000101
                     createdAt: '2026-11-18T14:20:00Z'
-                    tokenIssuedAt: '2026-11-18T15:00:00Z'
-                    checkInToken: K7M4P9
-                    orderFee:
-                      id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-                      orderId: ORD-2026-000101
-                      patientId: 3d6f9a10-12a4-4f10-8a10-001122334455
-                      feeAmount: 5.0
-                      status: PENDENTE_PAGAMENTO
-                      paymentMethod: null
-                      paidAt: null
-                      waivedReason: null
-                      createdAt: '2026-11-18T14:20:00Z'
+                    clinicTokens:
+                      - clinicId: 550e8400-e29b-41d4-a716-446655440001
+                        clinicName: Laboratório Vida & Saúde
+                        checkInToken: K7M4P9
+                        tokenIssuedAt: '2026-11-18T15:00:00Z'
+                    orderFees:
+                      - id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                        orderId: ORD-2026-000101
+                        clinicId: 550e8400-e29b-41d4-a716-446655440001
+                        clinicName: Laboratório Vida & Saúde
+                        patientId: 3d6f9a10-12a4-4f10-8a10-001122334455
+                        feeAmount: 5.0
+                        status: PENDENTE_PAGAMENTO
+                        paymentMethod: null
+                        paidAt: null
+                        waivedReason: null
+                        createdAt: '2026-11-18T14:20:00Z'
                     appointments:
                       - id: a1b2c3d4-0001-4000-8000-000000000101
                         orderId: ORD-2026-000101
@@ -247,6 +284,8 @@ paths:
                         selectedPeriod: MANHA
                         paymentType: PARTICULAR
                         insuranceId: ins-particular
+                        insuranceCardNumber: null
+                        insuranceCardExpiryDate: null
                         price: 45.5
                         descriptionPrep: Jejum desejável de 4 horas.
                         status: CONFIRMADO_CLINICA
@@ -275,8 +314,8 @@ paths:
   /patients/me/pending-fees:
     get:
       tags: [Patients]
-      summary: Pedidos com taxa única de R$ 5,00 pendente de pagamento pelo paciente
-      description: 'Perfil: ROLE_USUARIO. Retorna lançamentos `orderFee` com status `PENDENTE_PAGAMENTO` que bloqueiam novos pedidos.'
+      summary: Taxas de R$ 5,00 por clínica no pedido pendentes de pagamento pelo paciente
+      description: 'Perfil: ROLE_USUARIO. Retorna lançamentos `orderFee` (por par `(orderId, clinicId)`) com status `PENDENTE_PAGAMENTO` que bloqueiam novos pedidos.'
       responses:
         '200':
           description: Lista de taxas pendentes
@@ -288,6 +327,8 @@ paths:
               example:
                 - id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
                   orderId: ORD-2026-000101
+                  clinicId: 550e8400-e29b-41d4-a716-446655440001
+                  clinicName: Laboratório Vida & Saúde
                   patientId: 3d6f9a10-12a4-4f10-8a10-001122334455
                   feeAmount: 5.0
                   status: PENDENTE_PAGAMENTO
@@ -340,10 +381,10 @@ paths:
   /clinics/me/subscription/activate:
     post:
       tags: [Clinics]
-      summary: Confirma adesão operacional ao plano mensal de R$ 99,00
+      summary: Confirma adesão operacional ao plano mensal de R$ 99,00 por unidade
       description: |
         Perfil: ROLE_CLINICA. Modo operacional da Fase 1 (sem gateway recorrente, reservado a EVOL-019).
-        Ativa `subscriptionStatus=ACTIVE_SUBSCRIPTION`, preenche `subscriptionActivatedAt` e, se a clínica estava `SUSPENSO` por `TRIAL_EXPIRED`, restaura `approvalStatus=APROVADO`.
+        A partir do dia 100, exige autorização inicial e ausência de cancelamento (409 se não atendidos). Ativa ACTIVE_SUBSCRIPTION, preenche subscriptionActivatedAt e limpa pastDueSince sem alterar a moderação. Cancelamento efetivado não pode ser revertido por esta operação.
         Retorna 409 se a clínica ainda estiver `PENDENTE_APROVACAO_ADMIN`, `REJEITADO` ou já possuir assinatura ativa.
       responses:
         '200':
@@ -429,6 +470,42 @@ paths:
       responses:
         '204': { description: Foto removida }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  /clinics/me/documents:
+    get:
+      tags: [Clinics]
+      summary: Lista documentos cadastrais enviados pela clínica
+      description: 'Perfil: ROLE_CLINICA.'
+      responses:
+        '200':
+          description: Documentos cadastrais
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/VerificationDocument' }
+    post:
+      tags: [Clinics]
+      summary: Envia documento cadastral da clínica para conferência manual
+      description: 'Perfil: ROLE_CLINICA. Aceita imagens (JPEG/JPG, PNG, WebP) e PDF, validados por magic bytes (SVG proibido). Armazenado em bucket/prefixo privado no Cloudflare R2 (MinIO em dev) para validação manual de licença/alvará sanitário, CNES, registro técnico ou poderes do signatário por `ROLE_ADMIN`.'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, docType]
+              properties:
+                file: { type: string, format: binary }
+                docType: { $ref: '#/components/schemas/VerificationDocumentType' }
+                expiresAt: { type: string, format: date, description: 'Data de validade opcional (ex.: alvará sanitário)' }
+      responses:
+        '201':
+          description: Documento registrado para conferência
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationDocument' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
 
   /clinics/me/services:
     get:
@@ -548,7 +625,7 @@ paths:
       tags: [Catalog]
       summary: Busca pública de ofertas
       description: |
-        Retorna somente serviços **ativos** de clínicas com status `APROVADO`.
+        Exibir apenas serviços ativos com approvalStatus=APROVADO e subscriptionStatus em TRIAL, TRIAL_GRACE_PERIOD, ACTIVE_SUBSCRIPTION ou PAST_DUE.
         Ordena por distância (Haversine) e, em empate de até 1 metro, por maior avaliação.
       security: []
       parameters:
@@ -639,7 +716,10 @@ paths:
     post:
       tags: [Orders]
       summary: Pré-valida os itens da lista de exames
-      description: 'Perfil: ROLE_USUARIO. Sempre responde 200; o resultado por item indica os problemas.'
+      description: |
+        Perfil: ROLE_USUARIO. Valida disponibilidade, oferta e pagamento por item.
+        Avaliar todos os itens sem reservar ou gravar. Payload estruturalmente válido retorna 200 com um resultado por índice (base zero) e todos os erros de negócio encontrados.
+        Para titular e terceiro, validade anterior a selectedDate gera INSURANCE_CARD_EXPIRED em items[i].errors. valid global é verdadeiro somente se todos forem válidos. 422 reservado a estrutura inválida, como lista vazia, UUID ou data inválidos.
       requestBody:
         required: true
         content:
@@ -651,16 +731,26 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OrderValidationResult' }
+              example:
+                valid: false
+                items:
+                  - index: 0
+                    valid: false
+                    errors: [{ code: INSURANCE_CARD_EXPIRED, message: Carteirinha vencida na data do exame. }]
+                  - index: 1
+                    valid: false
+                    errors: [{ code: SLOT_UNAVAILABLE, message: Horário indisponível. }]
+        '422': { $ref: '#/components/responses/Unprocessable' }
 
   /orders:
     post:
       tags: [Orders]
       summary: Cria um pedido com vários agendamentos
       description: |
-        Perfil: ROLE_USUARIO. Todos os itens nascem `SOLICITADO` e a `orderFee` única do pedido nasce `AGUARDANDO_CONFIRMACAO`.
+        Perfil: ROLE_USUARIO. Todos os itens nascem `SOLICITADO` e é criada uma `orderFee` de R$ 5,00 em `AGUARDANDO_CONFIRMACAO` para cada clínica distinta presente no pedido `(orderId, clinicId)`.
         Preço, nome do exame e clínica vêm da oferta no servidor; o cliente nunca os envia.
-        Bloqueia com 409 `FEE_PAYMENT_PENDING` se houver pedido anterior com taxa de R$ 5,00 em `PENDENTE_PAGAMENTO`
-        ou com 409 `ATTENDANCE_PENDING` quando aplicável.
+        Se `paymentType=CONVENIO`, exige `insuranceId`, `insuranceCardNumber` e `insuranceCardExpiryDate`; caso `insuranceCardExpiryDate < selectedDate` (inclusive em agendamentos para terceiros), bloqueia com `422` (`INSURANCE_CARD_EXPIRED`) e `itemIndex`. Revalidar todos os itens antes da gravação atômica, inclusive elegibilidade comercial, beneficiário e autorização. Conflito de vaga retorna 409.
+        Bloqueia com 409 `FEE_PAYMENT_PENDING` se houver qualquer `(orderId, clinicId)` anterior com taxa de R$ 5,00 em `PENDENTE_PAGAMENTO` ou com 409 `ATTENDANCE_PENDING` quando aplicável.
       parameters:
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 80 } }
       requestBody:
@@ -677,18 +767,19 @@ paths:
               example:
                 orderId: ORD-2026-000107
                 createdAt: '2026-11-19T13:10:00Z'
-                tokenIssuedAt: null
-                checkInToken: null
-                orderFee:
-                  id: 2c5ea4c0-4067-11e9-8b2d-1b9d6bcdbbfd
-                  orderId: ORD-2026-000107
-                  patientId: 3d6f9a10-12a4-4f10-8a10-001122334455
-                  feeAmount: 5.0
-                  status: AGUARDANDO_CONFIRMACAO
-                  paymentMethod: null
-                  paidAt: null
-                  waivedReason: null
-                  createdAt: '2026-11-19T13:10:00Z'
+                clinicTokens: []
+                orderFees:
+                  - id: 2c5ea4c0-4067-11e9-8b2d-1b9d6bcdbbfd
+                    orderId: ORD-2026-000107
+                    clinicId: 550e8400-e29b-41d4-a716-446655440001
+                    clinicName: Cardiocentro Lauro
+                    patientId: 3d6f9a10-12a4-4f10-8a10-001122334455
+                    feeAmount: 5.0
+                    status: AGUARDANDO_CONFIRMACAO
+                    paymentMethod: null
+                    paidAt: null
+                    waivedReason: null
+                    createdAt: '2026-11-19T13:10:00Z'
                 appointments:
                   - id: a1b2c3d4-0002-4000-8000-000000000107
                     orderId: ORD-2026-000107
@@ -704,6 +795,8 @@ paths:
                     selectedPeriod: MANHA
                     paymentType: PARTICULAR
                     insuranceId: ins-particular
+                    insuranceCardNumber: null
+                    insuranceCardExpiryDate: null
                     price: 180.75
                     descriptionPrep: Não exige jejum. Trazer exames cardiológicos anteriores.
                     status: SOLICITADO
@@ -717,15 +810,19 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Unprocessable' }
 
-  /orders/{orderId}/fee/pay:
+  /orders/{orderId}/clinics/{clinicId}/fee/pay:
     post:
       tags: [Orders]
-      summary: Registra o pagamento à vista (PIX) da taxa única de R$ 5,00 do pedido pelo paciente
+      summary: Registra o pagamento à vista (PIX) da taxa de R$ 5,00 de uma clínica no pedido
       description: |
-        Perfil: ROLE_USUARIO. Disponível após a confirmação da clínica (`orderFee.status = PENDENTE_PAGAMENTO`).
-        Quita a taxa única de R$ 5,00 por `orderId` e libera o paciente para novos pedidos.
+        Perfil: ROLE_USUARIO. Disponível após a confirmação da respectiva clínica (`orderFee.status = PENDENTE_PAGAMENTO`).
+        Quita a taxa única de R$ 5,00 do par `(orderId, clinicId)` (quitação operacional direta na Fase 1; PSP/webhook em EVOL-014).
+        Apenas o titular pode pagar, inclusive em nova tentativa. Repetir a quitação do mesmo par
+        retorna a taxa paga sem outra cobrança nem alteração de paidAt.
+        Novos pedidos exigem ausência de taxas pendentes e de declarações de presença em aberto.
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, pattern: '^ORD-\d{4}-\d{6}$' } }
+        - { $ref: '#/components/parameters/ClinicId' }
       requestBody:
         required: false
         content:
@@ -799,8 +896,8 @@ paths:
       description: |
         Perfil: ROLE_CLINICA (CONFIRM, MARK_DONE, MARK_NO_SHOW, CANCEL), ROLE_USUARIO (CANCEL) ou ROLE_ADMIN (CANCEL).
         `MARK_DONE` exige check-in prévio. Transição inválida retorna 409 `INVALID_TRANSITION`.
-        A primeira confirmação de um pedido gera o token único do pedido (`orderId`) e move a `orderFee` do paciente para `PENDENTE_PAGAMENTO`.
-        Se todos os itens do `orderId` forem cancelados sem confirmação/realização prévia, a `orderFee` passa para `ISENTA`.
+        A primeira confirmação de qualquer item de uma clínica no pedido gera o token independente do par `(orderId, clinicId)` e move apenas a `orderFee` daquele par para `PENDENTE_PAGAMENTO`.
+        Se todos os itens do par `(orderId, clinicId)` forem cancelados sem confirmação/realização prévia, apenas a `orderFee` daquele par passa para `ISENTA`.
       parameters:
         - { $ref: '#/components/parameters/AppointmentId' }
       requestBody:
@@ -818,37 +915,81 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
-  /clinics/me/check-in:
+  /clinics/me/check-in/preview:
     post:
       tags: [Appointments]
-      summary: Check-in por token na recepção
+      operationId: previewClinicCheckIn
+      summary: Consultar procedimentos elegíveis sem registrar chegada
       description: |
-        Perfil: ROLE_CLINICA. Lista e marca apenas os itens **desta clínica** no pedido.
-        Itens em `NAO_COMPARECEU` podem voltar a `REALIZADO` se o token for apresentado (prova de guichê): `checkInMethod=MANUAL_REVERSAL` e `attendanceDispute=true` para revisão administrativa.
-        Token inexistente ou sem itens desta clínica retorna sempre o mesmo 404 `TOKEN_NOT_FOUND`.
-        Bloqueia após 5 falhas consecutivas (423 `TOKEN_LOCKED`).
+        ROLE_CLINICA. Resolver a clínica pelo JWT e o pedido pelo token apresentado no guichê.
+        Retornar apenas candidatos desse par, sem pré-seleção. Para SELF usar o nome do titular.
+        Não gravar presença, reversão, pagamento ou reserva. Só o controle de tentativas pode mudar.
+        Nas duas operações, token inexistente ou de outra clínica produz o mesmo 404 TOKEN_NOT_FOUND.
+        Cinco falhas consecutivas por clínica bloqueiam ambas por 15 minutos (423 TOKEN_LOCKED).
+        Token válido sem candidatos retorna 409 TOKEN_ALREADY_USED. Não expira por data.
+        Não registrar nem ecoar o token. Respostas sem cache.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [token]
-              properties:
-                token: { type: string, pattern: '^[2-9A-HJ-NP-Z]{6}$' }
+            schema: { $ref: '#/components/schemas/CheckInPreviewRequest' }
+            example: { token: K7M4P9 }
       responses:
         '200':
-          description: Presença registrada
+          description: Escolher explicitamente os procedimentos e conferir cada beneficiário
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CheckInPreview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '423': { $ref: '#/components/responses/CheckInLocked' }
+
+  /clinics/me/check-in:
+    post:
+      tags: [Appointments]
+      operationId: confirmClinicCheckIn
+      summary: Confirmar somente os procedimentos selecionados na recepção
+      description: |
+        ROLE_CLINICA. Mesmo controle de token, tentativas e vínculo da prévia. Revalidar na gravação.
+        Cada appointmentId deve pertencer ao par do token e aparecer uma única vez, mesmo entre ações
+        distintas. Seleção ausente, vazia ou duplicada gera 422 VALIDATION_ERROR. ID fora do grupo
+        recebe o mesmo 404 genérico de token não encontrado. Nunca aceitar clinicId do cliente.
+        Gravar atomicamente a seleção inteira ou nada. Chegada repetida sem nova ação elegível
+        gera 409 TOKEN_ALREADY_USED. Estado incompatível com a ação gera 409 INVALID_TRANSITION.
+        CHECK_IN exige CONFIRMADO_CLINICA sem checkedInAt. Grava checkedInAt e método TOKEN,
+        preservando o status até MARK_DONE. REVERSE_NO_SHOW exige NAO_COMPARECEU e confirmação
+        explícita de reversão pelo operador. Grava REALIZADO, checkedInAt, MANUAL_REVERSAL e
+        attendanceDispute=true. Não alterar outros itens, token, taxas ou registros prévios
+        de chegada. O token pode ser reapresentado para o restante. Não ecoar o segredo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CheckInSelection' }
+            example:
+              token: K7M4P9
+              items:
+                - appointmentId: '50000000-0000-4000-8000-000000000001'
+                  action: CHECK_IN
+      responses:
+        '200':
+          description: Apenas procedimentos alterados nesta operação
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CheckInResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
-        '423':
-          description: Muitas tentativas incorretas
-          content:
-            application/problem+json:
-              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '423': { $ref: '#/components/responses/CheckInLocked' }
 
   /clinics/me/check-in/manual:
     post:
@@ -880,9 +1021,11 @@ paths:
       summary: Clínicas cadastradas
       description: |
         Perfil: ROLE_ADMIN.
-        Nota de evolução (EVOL-019, EVOL-020, EVOL-021): ordenação por vencimento de trial, disparo de e-mails de proposta/métricas trimestrais e dashboards individuais/consolidados de clínicas pertencem à etapa pós-backend.
+        Nota de evolução (EVOL-019, EVOL-020, EVOL-021): abas de fila rápida, ordenação prioritária por vencimento da janela 91–99d / proximidade do 46º dia de atraso, disparo de e-mails e dashboards individuais/consolidados de clínicas estão especificados na SPEC-05 / EVOL-021.
       parameters:
         - { name: status, in: query, schema: { $ref: '#/components/schemas/ApprovalStatus' } }
+        - { name: subscriptionStatus, in: query, schema: { $ref: '#/components/schemas/ClinicSubscriptionStatus' } }
+        - { name: queue, in: query, schema: { $ref: '#/components/schemas/ClinicAdminQueue' }, description: 'Filtro correspondente às abas de fila rápida de /admin/clinicas (SPEC-05 / EVOL-021)' }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Size' }
       responses:
@@ -896,7 +1039,7 @@ paths:
     patch:
       tags: [Admin]
       summary: Aprova, suspende ou rejeita uma clínica
-      description: 'Perfil: ROLE_ADMIN. Somente `APROVADO` publica serviços na vitrine e inicia automaticamente o período de teste gratuito de 90 dias (`trialStartedAt`/`trialEndsAt`). Expirado o prazo sem adesão a R$ 99,00/mês, o status transita para `SUSPENSO`.'
+      description: 'Perfil: ROLE_ADMIN. A primeira aprovação inicia o período de teste gratuito de 90 dias (`trialStartedAt`/`trialEndsAt`) seguido da janela de decisão de 9 dias (`trialGraceEndsAt`). Em inadimplência, a suspensão de novos agendamentos ocorre no 46º dia corrido de atraso (`SUSPENSO`), preservando atendimentos já confirmados.'
       parameters:
         - { $ref: '#/components/parameters/ClinicId' }
       requestBody:
@@ -920,9 +1063,9 @@ paths:
   /admin/clinics/{clinicId}/subscription:
     patch:
       tags: [Admin]
-      summary: Atualiza manualmente o estado da assinatura mensal (R$ 99,00) de uma clínica
+      summary: Atualiza manualmente o estado da assinatura mensal (R$ 99,00/unidade) de uma clínica
       description: |
-        Perfil: ROLE_ADMIN. Permite regularizar manualmente uma clínica (`ACTIVE_SUBSCRIPTION`), restaurando clínicas suspensas por fim do período gratuito (`TRIAL_EXPIRED` -> `APROVADO`), ou ajustar estado da assinatura.
+        Perfil: ROLE_ADMIN. Registra atraso ou regularização comercial conforme SPEC-05. Não altera approvalStatus nem revoga suspensão administrativa. Somente o suporte ROLE_ADMIN efetiva CANCELLED sem multa na janela 91–99, grava cancelledAt e aceita reason opcional. Fora da janela, 409. Impedir conversão automática e novas reservas sem alterar a moderação. Preservar acesso aos atendimentos confirmados.
       parameters:
         - { $ref: '#/components/parameters/ClinicId' }
       requestBody:
@@ -947,10 +1090,11 @@ paths:
   /admin/order-fees:
     get:
       tags: [Billing, Admin]
-      summary: Consulta taxas únicas de R$ 5,00 por pedido (orderFee)
+      summary: Consulta taxas de R$ 5,00 por clínica no pedido (orderFee)
       description: 'Perfil: ROLE_ADMIN.'
       parameters:
         - { name: status, in: query, schema: { $ref: '#/components/schemas/OrderFeeStatus' } }
+        - { name: clinicId, in: query, schema: { type: string, format: uuid } }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Size' }
       responses:
@@ -967,6 +1111,8 @@ paths:
                 content:
                   - id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
                     orderId: ORD-2026-000101
+                    clinicId: 550e8400-e29b-41d4-a716-446655440001
+                    clinicName: Laboratório Vida & Saúde
                     patientId: 3d6f9a10-12a4-4f10-8a10-001122334455
                     feeAmount: 5.0
                     status: PAGA
@@ -975,13 +1121,14 @@ paths:
                     waivedReason: null
                     createdAt: '2026-11-18T14:20:00Z'
 
-  /admin/order-fees/{orderId}/waive:
+  /admin/order-fees/{orderId}/clinics/{clinicId}/waive:
     post:
       tags: [Billing, Admin]
-      summary: Isenta excepcionalmente a taxa de um pedido
-      description: 'Perfil: ROLE_ADMIN. Move `orderFee.status` de `PENDENTE_PAGAMENTO` para `ISENTA`.'
+      summary: Isenta excepcionalmente a taxa de uma clínica em um pedido
+      description: 'Perfil: ROLE_ADMIN. Move `orderFee.status` do par `(orderId, clinicId)` de `PENDENTE_PAGAMENTO` para `ISENTA`.'
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: string, pattern: '^ORD-\d{4}-\d{6}$' } }
+        - { $ref: '#/components/parameters/ClinicId' }
       requestBody:
         required: true
         content:
@@ -1018,6 +1165,121 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AppointmentPage' }
 
+  /admin/verification-documents:
+    get:
+      tags: [Admin]
+      summary: Fila de conferência manual de documentos (clínicas e pacientes)
+      description: 'Perfil: ROLE_ADMIN.'
+      parameters:
+        - { name: ownerType, in: query, schema: { $ref: '#/components/schemas/DocumentOwnerType' } }
+        - { name: ownerId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/VerificationDocumentStatus' } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+      responses:
+        '200':
+          description: Página de documentos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationDocumentPage' }
+
+  /admin/verification-documents/{documentId}:
+    patch:
+      tags: [Admin]
+      summary: Aprova ou rejeita um documento cadastral
+      description: 'Perfil: ROLE_ADMIN. `rejectionReason` é obrigatório quando `status=REJECTED`.'
+      parameters:
+        - { $ref: '#/components/parameters/DocumentId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [APPROVED, REJECTED] }
+                rejectionReason: { type: string, maxLength: 300, nullable: true }
+                expiresAt: { type: string, format: date, nullable: true }
+      responses:
+        '200':
+          description: Documento atualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationDocument' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /admin/verification-documents/{documentId}/download-url:
+    get:
+      tags: [Admin]
+      summary: Gera URL pré-assinada temporária para leitura de documento privado
+      description: 'Perfil: ROLE_ADMIN. Nunca expõe URL pública permanente do bucket privado R2/MinIO.'
+      parameters:
+        - { $ref: '#/components/parameters/DocumentId' }
+      responses:
+        '200':
+          description: URL temporária
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expiresInSeconds]
+                properties:
+                  url: { type: string, format: uri }
+                  expiresInSeconds: { type: integer, example: 300 }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/support-views:
+    post:
+      tags: [Admin]
+      summary: Inicia visualização somente leitura de paciente ou clínica (SPEC-14)
+      description: |
+        Perfil: ROLE_ADMIN. Registra obrigatoriamente o acesso em `admin_access_logs` (`admin_id`, `target_type`, `target_id`, `reason`, `ip`, `created_at`) e retorna visão somente leitura do alvo.
+        Nunca emite token de impersonação com poder de escrita. Dados sensíveis seguem LGPD (CPF mascarado; `checkInToken` nunca é retornado).
+        Se a auditoria não puder ser persistida, negar a visualização sem retornar dados. Não enviar documentos ou carteirinha integral enquanto o mascaramento estiver em definição.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SupportViewRequest' }
+      responses:
+        '200':
+          description: Snapshot somente leitura e ID do log de auditoria
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SupportViewResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: Auditoria indisponível. Nenhum dado do alvo é retornado. }
+
+  /admin/access-logs:
+    get:
+      tags: [Admin]
+      summary: Consulta trilha de auditoria de acessos do suporte (SPEC-14)
+      description: 'Perfil: ROLE_ADMIN.'
+      parameters:
+        - { name: targetType, in: query, schema: { $ref: '#/components/schemas/SupportTargetType' } }
+        - { name: targetId, in: query, schema: { type: string, format: uuid } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+      responses:
+        '200':
+          description: Página de logs de auditoria
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminAccessLogPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1039,6 +1301,7 @@ components:
     ClinicId: { name: clinicId, in: path, required: true, schema: { type: string, format: uuid } }
     ServiceId: { name: serviceId, in: path, required: true, schema: { type: string, format: uuid } }
     PhotoId: { name: photoId, in: path, required: true, schema: { type: string, format: uuid } }
+    DocumentId: { name: documentId, in: path, required: true, schema: { type: string, format: uuid } }
 
   responses:
     Unauthorized:
@@ -1053,6 +1316,11 @@ components:
           schema: { $ref: '#/components/schemas/Problem' }
     NotFound:
       description: Recurso não encontrado (ou de outra clínica/paciente)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    CheckInLocked:
+      description: 'TOKEN_LOCKED após cinco falhas consecutivas da clínica. Bloqueio de 15 minutos.'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
@@ -1094,6 +1362,7 @@ components:
             - CHECK_IN_REQUIRED
             - DUPLICATE_REQUEST
             - ALREADY_EXISTS
+            - INSURANCE_CARD_EXPIRED
         itemIndex:
           type: integer
           description: Índice do item do pedido que causou o erro
@@ -1118,7 +1387,19 @@ components:
     # ---------- Enums ----------
     Role: { type: string, enum: [ROLE_USUARIO, ROLE_CLINICA, ROLE_ADMIN] }
     ApprovalStatus: { type: string, enum: [PENDENTE_APROVACAO_ADMIN, APROVADO, SUSPENSO, REJEITADO] }
-    ClinicSubscriptionStatus: { type: string, enum: [TRIAL, ACTIVE_SUBSCRIPTION, TRIAL_EXPIRED] }
+    ClinicSubscriptionStatus:
+      type: string
+      enum: [TRIAL, TRIAL_GRACE_PERIOD, ACTIVE_SUBSCRIPTION, PAST_DUE, SUSPENSO, CANCELLED]
+      description: 'TRIAL (1–90d), TRIAL_GRACE_PERIOD (91–99d), ACTIVE_SUBSCRIPTION (dia 100+), PAST_DUE (atraso 1–45d), SUSPENSO (46º dia corrido de atraso), CANCELLED (cancelamento voluntário pelo suporte na janela 91–99).'
+    ClinicAdminQueue:
+      type: string
+      enum: [PENDING_APPROVAL, TRIAL, TRIAL_GRACE, ACTIVE, PAST_DUE_ATTENTION, SUSPENDED_REJECTED]
+    DocumentOwnerType: { type: string, enum: [CLINIC, PATIENT] }
+    VerificationDocumentType:
+      type: string
+      enum: [ALVARA_SANITARIO, CNES, REGISTRO_TECNICO, PODERES_SIGNATARIO, DOC_IDENTIFICACAO_CPF]
+    VerificationDocumentStatus: { type: string, enum: [PENDING, APPROVED, REJECTED, EXPIRED] }
+    SupportTargetType: { type: string, enum: [PATIENT, CLINIC] }
     ServiceCategory: { type: string, enum: [laboratorio, imagem, cardiologia, consultas, outros] }
     Period: { type: string, enum: [MANHA, TARDE, NOITE] }
     PaymentType: { type: string, enum: [PARTICULAR, CONVENIO] }
@@ -1133,7 +1414,7 @@ components:
     SettlementMode:
       type: string
       enum: [PATIENT_FEE_ONLY, FULL_AMOUNT]
-      description: PATIENT_FEE_ONLY é o fluxo padrão (R$ 5,00 pago pelo paciente por orderId). FULL_AMOUNT é Fase B (EVOL-017).
+      description: PATIENT_FEE_ONLY é o fluxo padrão (R$ 5,00 pago pelo paciente por par (orderId, clinicId)). FULL_AMOUNT é Fase B (EVOL-017).
     OrderFeeStatus: { type: string, enum: [AGUARDANDO_CONFIRMACAO, PENDENTE_PAGAMENTO, PAGA, ISENTA] }
 
     # ---------- Auth ----------
@@ -1215,9 +1496,12 @@ components:
         approvalStatus: { $ref: '#/components/schemas/ApprovalStatus' }
         subscriptionStatus: { $ref: '#/components/schemas/ClinicSubscriptionStatus' }
         trialStartedAt: { type: string, format: date-time, nullable: true }
-        trialEndsAt: { type: string, format: date-time, nullable: true }
+        trialEndsAt: { type: string, format: date-time, nullable: true, description: 'Fim dos 90 dias gratuitos (TRIAL)' }
+        trialGraceEndsAt: { type: string, format: date-time, nullable: true, description: 'Fim da janela de decisão de 9 dias sem cobrança (dia 99)' }
         subscriptionActivatedAt: { type: string, format: date-time, nullable: true }
-        monthlyPlanPrice: { type: number, format: double, minimum: 0, multipleOf: 0.01, example: 99.0, description: 'Plano mensal de R$ 99,00 após os 90 dias gratuitos' }
+        pastDueSince: { type: string, format: date-time, nullable: true, description: 'Início da inadimplência para contagem de 45 dias corridos até suspensão no 46º dia' }
+        cancelledAt: { type: string, format: date-time, nullable: true, readOnly: true }
+        monthlyPlanPrice: { type: number, format: double, minimum: 0, multipleOf: 0.01, example: 99.0, description: 'Plano mensal de R$ 99,00 por unidade a partir do dia 100 (após 90+9 dias)' }
         statusUpdatedAt: { type: string, format: date-time }
         registeredAt: { type: string, format: date-time }
     ClinicPage:
@@ -1360,6 +1644,31 @@ components:
     OrderItemRequest:
       type: object
       required: [offerId, selectedDate, selectedTimeSlot, paymentType]
+      description: Para convênio do titular ou de terceiro, validar a carteirinha na data do exame em ambos os POSTs. Validade igual à data é aceita.
+      allOf:
+        - oneOf:
+            - properties:
+                beneficiaryType: { type: string, enum: [SELF] }
+                beneficiaryName: { type: string, nullable: true, enum: [null] }
+                beneficiaryBirthDate: { type: string, nullable: true, enum: [null] }
+                beneficiaryCpf: { type: string, nullable: true, enum: [null] }
+                beneficiaryRelationship: { type: string, nullable: true, enum: [null] }
+                beneficiaryAuthorized: { type: boolean, nullable: true, enum: [null] }
+            - required: [beneficiaryType, beneficiaryName, beneficiaryBirthDate, beneficiaryAuthorized]
+              properties:
+                beneficiaryType: { type: string, enum: [THIRD_PARTY] }
+                beneficiaryName: { type: string, maxLength: 200, pattern: '^\s*\S+\s+\S+.*$' }
+                beneficiaryBirthDate: { type: string, format: date }
+                beneficiaryAuthorized: { type: boolean, enum: [true] }
+      oneOf:
+        - properties:
+            paymentType: { type: string, enum: [PARTICULAR] }
+        - required: [insuranceId, insuranceCardNumber, insuranceCardExpiryDate]
+          properties:
+            paymentType: { type: string, enum: [CONVENIO] }
+            insuranceId: { type: string, minLength: 1 }
+            insuranceCardNumber: { type: string, minLength: 1, maxLength: 60 }
+            insuranceCardExpiryDate: { type: string, format: date }
       properties:
         offerId: { type: string, format: uuid }
         selectedDate: { type: string, format: date }
@@ -1367,6 +1676,14 @@ components:
         selectedPeriod: { $ref: '#/components/schemas/Period' }
         paymentType: { $ref: '#/components/schemas/PaymentType' }
         insuranceId: { type: string, nullable: true, description: 'Obrigatório quando paymentType=CONVENIO' }
+        insuranceCardNumber: { type: string, maxLength: 60, nullable: true, description: 'Número da carteirinha do convênio; obrigatório quando paymentType=CONVENIO' }
+        insuranceCardExpiryDate: { type: string, format: date, nullable: true, description: 'Validade da carteirinha (YYYY-MM-DD); obrigatório quando paymentType=CONVENIO. Se anterior a selectedDate, gera INSURANCE_CARD_EXPIRED (200 por item na pré-validação, 422 na criação)' }
+        beneficiaryType: { type: string, enum: [SELF, THIRD_PARTY], default: SELF }
+        beneficiaryName: { type: string, maxLength: 200, nullable: true }
+        beneficiaryBirthDate: { type: string, format: date, nullable: true, description: 'Sem idade mínima para o terceiro.' }
+        beneficiaryCpf: { type: string, pattern: '^[0-9]{11}$', nullable: true, writeOnly: true }
+        beneficiaryRelationship: { type: string, maxLength: 40, nullable: true }
+        beneficiaryAuthorized: { type: boolean, nullable: true, writeOnly: true, description: 'Declaração da revisão aplicada a cada item de terceiro.' }
     CreateOrderRequest:
       type: object
       required: [items]
@@ -1377,12 +1694,14 @@ components:
           items: { $ref: '#/components/schemas/OrderItemRequest' }
     OrderValidationResult:
       type: object
+      required: [valid, items]
       properties:
         valid: { type: boolean }
         items:
           type: array
           items:
             type: object
+            required: [index, valid, errors]
             properties:
               index: { type: integer }
               valid: { type: boolean }
@@ -1390,6 +1709,7 @@ components:
                 type: array
                 items:
                   type: object
+                  required: [code, message]
                   properties:
                     code: { type: string }
                     message: { type: string }
@@ -1400,6 +1720,11 @@ components:
         orderId: { type: string, pattern: '^ORD-\d{4}-\d{6}$', example: ORD-2026-000101 }
         patientId: { type: string, format: uuid }
         patientName: { type: string }
+        beneficiaryType: { type: string, enum: [SELF, THIRD_PARTY], default: SELF }
+        beneficiaryName: { type: string, maxLength: 200, nullable: true }
+        beneficiaryBirthDate: { type: string, format: date, nullable: true }
+        beneficiaryCpfMasked: { type: string, nullable: true, readOnly: true, example: '***.456.789-**' }
+        beneficiaryRelationship: { type: string, maxLength: 40, nullable: true }
         patientPhone: { type: string, description: 'Visível somente para a clínica do agendamento' }
         clinicId: { type: string, format: uuid }
         clinicName: { type: string }
@@ -1411,6 +1736,8 @@ components:
         selectedPeriod: { $ref: '#/components/schemas/Period' }
         paymentType: { $ref: '#/components/schemas/PaymentType' }
         insuranceId: { type: string, nullable: true }
+        insuranceCardNumber: { type: string, maxLength: 60, nullable: true }
+        insuranceCardExpiryDate: { type: string, format: date, nullable: true }
         price: { type: number, format: double, minimum: 0, multipleOf: 0.01, example: 180.75, description: '0 quando CONVENIO' }
         descriptionPrep: { type: string }
         status: { $ref: '#/components/schemas/AppointmentStatus' }
@@ -1427,20 +1754,31 @@ components:
         - type: object
           properties:
             content: { type: array, items: { $ref: '#/components/schemas/Appointment' } }
+    OrderClinicToken:
+      type: object
+      required: [clinicId, checkInToken, tokenIssuedAt]
+      description: |
+        Token presencial independente por par `(orderId, clinicId)`, gerado na primeira confirmação de qualquer item daquela clínica no pedido.
+        Retornado apenas ao paciente dono do pedido; nunca em respostas de clínica ou admin.
+      properties:
+        clinicId: { type: string, format: uuid }
+        clinicName: { type: string }
+        checkInToken: { type: string, pattern: '^[2-9A-HJ-NP-Z]{6}$', example: K7M4P9 }
+        tokenIssuedAt: { type: string, format: date-time }
     Order:
       type: object
+      required: [orderId, clinicTokens, orderFees, appointments]
       properties:
         orderId: { type: string, pattern: '^ORD-\d{4}-\d{6}$', example: ORD-2026-000101 }
         createdAt: { type: string, format: date-time }
-        tokenIssuedAt: { type: string, format: date-time, nullable: true }
-        checkInToken:
-          type: string
-          nullable: true
-          description: |
-            Gerado na primeira confirmação de qualquer item do pedido. Retornado apenas ao
-            paciente dono do pedido; nunca em respostas de clínica ou admin.
-        orderFee:
-          $ref: '#/components/schemas/OrderFee'
+        clinicTokens:
+          type: array
+          description: Tokens independentes por clínica confirmada no pedido (visível apenas ao paciente dono)
+          items: { $ref: '#/components/schemas/OrderClinicToken' }
+        orderFees:
+          type: array
+          description: Uma taxa única de R$ 5,00 por clínica distinta no pedido `(orderId, clinicId)`
+          items: { $ref: '#/components/schemas/OrderFee' }
         appointments:
           type: array
           items: { $ref: '#/components/schemas/Appointment' }
@@ -1457,24 +1795,84 @@ components:
         action: { $ref: '#/components/schemas/TransitionAction' }
         reason: { type: string, maxLength: 300, description: 'Obrigatório em CANCEL' }
         chargedAmount: { type: number, format: double, minimum: 0, multipleOf: 0.01, description: 'Opcional em MARK_DONE' }
+    CheckInPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: { type: string, pattern: '^[2-9A-HJ-NP-Z]{6}$' }
+    CheckInAction:
+      type: string
+      enum: [CHECK_IN, REVERSE_NO_SHOW]
+    CheckInCandidate:
+      type: object
+      additionalProperties: false
+      required: [appointmentId, beneficiaryType, beneficiaryName, examName, selectedDate, selectedTimeSlot, paymentType, status, action]
+      properties:
+        appointmentId: { type: string, format: uuid, description: Mesmo identificador de Appointment.id }
+        beneficiaryType: { type: string, enum: [SELF, THIRD_PARTY] }
+        beneficiaryName: { type: string, minLength: 1, description: 'Nome de quem será atendido, inclusive titular em SELF.' }
+        examName: { type: string }
+        selectedDate: { type: string, format: date }
+        selectedTimeSlot: { type: string, example: '08:00' }
+        paymentType: { $ref: '#/components/schemas/PaymentType' }
+        price: { type: number, minimum: 0, multipleOf: 0.01, description: Valor particular em BRL quando aplicável }
+        insuranceId: { type: string, nullable: true }
+        descriptionPrep: { type: string }
+        status: { type: string, enum: [CONFIRMADO_CLINICA, NAO_COMPARECEU] }
+        action: { $ref: '#/components/schemas/CheckInAction' }
+      description: CHECK_IN para confirmado sem chegada. REVERSE_NO_SHOW apenas para ausência.
+    CheckInPreview:
+      type: object
+      additionalProperties: false
+      required: [orderId, items]
+      properties:
+        orderId: { type: string, pattern: '^ORD-\d{4}-\d{6}$' }
+        items:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/CheckInCandidate' }
+    CheckInSelection:
+      type: object
+      additionalProperties: false
+      required: [token, items]
+      properties:
+        token: { type: string, pattern: '^[2-9A-HJ-NP-Z]{6}$' }
+        items:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: Validar também a unicidade por appointmentId no serviço.
+          items:
+            type: object
+            additionalProperties: false
+            required: [appointmentId, action]
+            properties:
+              appointmentId: { type: string, format: uuid }
+              action: { $ref: '#/components/schemas/CheckInAction' }
     CheckInResult:
       type: object
+      required: [orderId, appointments]
       properties:
         orderId: { type: string, pattern: '^ORD-\d{4}-\d{6}$', example: ORD-2026-000101 }
         patientName: { type: string }
         appointments:
           type: array
-          description: Somente os itens desta clínica no pedido
+          minItems: 1
+          description: Apenas itens selecionados e alterados desta clínica no pedido
           items: { $ref: '#/components/schemas/Appointment' }
 
     # ---------- Cobrança ----------
     OrderFee:
       type: object
+      required: [orderId, clinicId, feeAmount, status]
       properties:
         id: { type: string, format: uuid }
         orderId: { type: string, pattern: '^ORD-\d{4}-\d{6}$', example: ORD-2026-000101 }
+        clinicId: { type: string, format: uuid }
+        clinicName: { type: string }
         patientId: { type: string, format: uuid }
-        feeAmount: { type: number, format: double, minimum: 0, multipleOf: 0.01, example: 5.0, description: 'Taxa única fixa de R$ 5,00 por orderId paga pelo paciente' }
+        feeAmount: { type: number, format: double, minimum: 0, multipleOf: 0.01, example: 5.0, description: 'Taxa única fixa de R$ 5,00 por par (orderId, clinicId) paga pelo paciente' }
         status: { $ref: '#/components/schemas/OrderFeeStatus' }
         paymentMethod: { type: string, enum: [PIX, null], nullable: true }
         paidAt: { type: string, format: date-time, nullable: true }
@@ -1486,3 +1884,65 @@ components:
         - type: object
           properties:
             content: { type: array, items: { $ref: '#/components/schemas/OrderFee' } }
+
+    # ---------- Documentação e Auditoria (SPEC-13 / SPEC-14) ----------
+    VerificationDocument:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        ownerType: { $ref: '#/components/schemas/DocumentOwnerType' }
+        ownerId: { type: string, format: uuid }
+        docType: { $ref: '#/components/schemas/VerificationDocumentType' }
+        status: { $ref: '#/components/schemas/VerificationDocumentStatus' }
+        reviewedBy: { type: string, format: uuid, nullable: true }
+        rejectionReason: { type: string, nullable: true }
+        expiresAt: { type: string, format: date, nullable: true }
+        createdAt: { type: string, format: date-time }
+    VerificationDocumentPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          properties:
+            content: { type: array, items: { $ref: '#/components/schemas/VerificationDocument' } }
+    SupportViewRequest:
+      type: object
+      required: [targetType, targetId, reason]
+      properties:
+        targetType: { $ref: '#/components/schemas/SupportTargetType' }
+        targetId: { type: string, format: uuid }
+        reason: { type: string, pattern: '\S', minLength: 5, maxLength: 300, description: 'Justificativa obrigatória registrada em admin_access_logs' }
+    SupportViewResponse:
+      type: object
+      required: [accessLogId, targetType, targetId, readOnly, createdAt]
+      description: 'Retorno estritamente somente leitura para suporte; nunca contém token de impersonação nem checkInToken.'
+      properties:
+        accessLogId: { type: string, format: uuid }
+        targetType: { $ref: '#/components/schemas/SupportTargetType' }
+        targetId: { type: string, format: uuid }
+        readOnly: { type: boolean, enum: [true] }
+        patient: { $ref: '#/components/schemas/Patient' }
+        clinic: { $ref: '#/components/schemas/Clinic' }
+        clinicProfile: { $ref: '#/components/schemas/ClinicProfile' }
+        appointments:
+          type: array
+          items: { $ref: '#/components/schemas/Appointment' }
+        orderFees:
+          type: array
+          items: { $ref: '#/components/schemas/OrderFee' }
+        createdAt: { type: string, format: date-time }
+    AdminAccessLog:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        adminId: { type: string, format: uuid }
+        targetType: { $ref: '#/components/schemas/SupportTargetType' }
+        targetId: { type: string, format: uuid }
+        reason: { type: string }
+        ip: { type: string }
+        createdAt: { type: string, format: date-time }
+    AdminAccessLogPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          properties:
+            content: { type: array, items: { $ref: '#/components/schemas/AdminAccessLog' } }

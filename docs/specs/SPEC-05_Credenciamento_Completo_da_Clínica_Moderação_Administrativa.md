@@ -2,7 +2,7 @@
 
 * **Status**: EM ANDAMENTO
 * **Data**: 2026-10-07
-* **Última revisão**: 2026-11-18 (etapas 1–5, telefone direto do gestor na Etapa 3 e ciclo trial 90 dias / R$ 99,00 mensais concluídos; EVOL-006 adiado)
+* **Última revisão**: 2026-12-17 (ciclo comercial escalonado 90+9 dias e inadimplência até 45 dias, validação documental manual pelo suporte e plano inteligente da grade `/admin/clinicas`; etapas 1–5 mock de 2026-11-18 concluídas e EVOL-006 adiado)
 * **Documento PRD de Referência**: `docs/prd/checklist-home-clinicle.md`
 * **Especificação Mestre**: Reformulação do Credenciamento B2B e Trava de Aprovacao Admin (Item 2 do Mapeamento)
 
@@ -53,9 +53,9 @@
 | **3. Contato** | **Código de Indicação** | Opcional | 4 a 30 caracteres alfanuméricos + hífen. |
 | **Perfil** | **Endereço e coordenadas** | Conforme fluxo vigente | Manter comportamento atual; não adicionar novas exigências ao wizard nesta SPEC. |
 | **Perfil** | **Galeria de Fotos** | Conforme perfil vigente | Gerenciar em `/dashboard/perfil`; não mover para o wizard. |
-| **4. Aceite** | **Termos, LGPD & Ciência do Período de Teste** | Sim | Checkbox obrigatório de consentimento + aviso explícito de que, após a aprovação (`APROVADO`), a clínica recebe **3 meses (90 dias) de uso gratuito ilimitado** e, após esse prazo, o acesso ativo requer adesão ao plano mensal de **R$ 99,00/mês** (caso contrário é suspensa até regularização). |
+| **4. Aceite** | **Termos, LGPD & Ciência do Período de Teste** | Sim | Checkbox obrigatório de consentimento + aviso explícito de que, após a aprovação (`APROVADO`), a clínica recebe **90 dias de uso gratuito ilimitado**, seguidos de **extensão de 9 dias sem cobrança (dias 91 a 99)** com cancelamento sem multa até o dia 99, e início da fase paga no **dia 100** (**R$ 99,00/mês por unidade**, mediante autorização contratual inicial e ausência de cancelamento). Em caso de inadimplência, novos agendamentos seguem ativos até 45 dias corridos de atraso e são suspensos no 46º dia corrido. |
 
-##### 2.2 Fluxo de Moderação, Período de Teste (90 dias) e Ciclo de Vida da Aprovação
+##### 2.2 Fluxo de Moderação, Ciclo Comercial Escalonado (90+9 dias) e Inadimplência
 
 ```text
        Formulário /cadastro-clinica Concluído
@@ -73,41 +73,102 @@ Permitido (com banner de alerta)   BLOQUEADO (Invisível na vitrine)
          Aprovação pelo Administrador do App
                           │
                           ▼
-        statusAprovacao = 'APROVADO'
-  • Inicia Trial Ilimitado de 90 dias (trialStartedAt / trialEndsAt)
-  • Aparece na vitrine pública de exames
-                          │
-        Fim dos 90 dias sem adesão (R$ 99,00/mês)
+        statusAprovacao = 'APROVADO' | Dias 1 a 90 (TRIAL)
+  • Experiência gratuita ilimitada (trialStartedAt / trialEndsAt = +90d)
+  • No dia 90 é gerado relatório individual de evolução
                           │
                           ▼
-        statusAprovacao = 'SUSPENSO' (TRIAL_EXPIRED)
-  (Oculta da vitrine pública até confirmação do plano de R$ 99,00/mês)
+        Dias 91 a 99 (TRIAL_GRACE_PERIOD)
+  • Extensão sem cobrança (trialGraceEndsAt = +99d)
+  • Via suporte → CANCELLED (cancelledAt), sem multa. Preservar confirmados.
+                          │
+        Autorização contratual inicial e ausência de cancelamento
+                          │
+                          ▼
+        Dia 100 em diante (ACTIVE_SUBSCRIPTION)
+  • Fase paga: R$ 99,00/mês por unidade
+                          │
+        Fatura em atraso (1 a 45 dias corridos)
+                          │
+                          ▼
+        Inadimplência (PAST_DUE) — pastDueSince preenchido
+  • Novos agendamentos permanecem ativos até o 45º dia corrido
+                          │
+        46º dia corrido de atraso sem regularização
+                          │
+                          ▼
+        subscriptionStatus = 'SUSPENSO' (moderação preservada)
+  • Suspende novos agendamentos (oculta da vitrine pública)
+  • Preserva o acesso da clínica aos atendimentos já confirmados
 ```
 
 1. **Estado Inicial**: Toda clínica recém-cadastrada recebe automaticamente `statusAprovacao: 'PENDENTE_APROVACAO_ADMIN'` e `subscriptionStatus: 'TRIAL'`.
-2. **Início do Período de Teste (90 dias gratuitos)**:
-   * Assim que o administrador aprova a clínica (`APROVADO`), são gravados `trialStartedAt` (timestamp atual) e `trialEndsAt` (`+90 dias`), caso ainda não exista assinatura ativa (`ACTIVE_SUBSCRIPTION`).
-   * Durante os 90 dias, a clínica utiliza a plataforma de forma **ilimitada e sem cobrança por exame** (a taxa de R$ 5,00 por pedido é paga exclusivamente pelo paciente na SPEC-09).
-3. **Vencimento e Suspensão Automática (`SUSPENSO`)**:
-   * Se `now > trialEndsAt` e `subscriptionStatus !== 'ACTIVE_SUBSCRIPTION'`, a clínica tem `subscriptionStatus = 'TRIAL_EXPIRED'` e seu status de aprovação efetivo transita automaticamente para **`SUSPENSO`**, ficando invisível na busca pública até a confirmação de adesão ao plano de **R$ 99,00/mês**.
-   * Na fase mock (`clinicService.js`), o portal `/dashboard` exibe banner claro com os dias restantes do período gratuito (ou alerta de suspensão por vencimento do período de teste com orientação de adesão ao plano R$ 99,00/mês).
-4. **Experiência Interna (Portal `/dashboard`)**:
+2. **Dias 1 a 90 (`TRIAL`)**:
+   * Na primeira vez que o administrador aprova a clínica (`APROVADO`), são gravados `trialStartedAt` (timestamp atual), `trialEndsAt` (`+90 dias`) e `trialGraceEndsAt` (`+99 dias`). Reaprovação não reinicia o ciclo comercial.
+   * Experiência gratuita ilimitada a partir da liberação (`APROVADO`), sem cobrança por exame à clínica (a taxa de R$ 5,00 por clínica dentro do pedido — par `(orderId, clinicId)` — é paga exclusivamente pelo paciente na `SPEC-09`).
+   * No **dia 90**, é gerado relatório individual de evolução da clínica (entregue na frente pós-backend `EVOL-019`/`EVOL-020`).
+3. **Dias 91 a 99 (`TRIAL_GRACE_PERIOD`)**:
+   * Extensão sem cobrança com possibilidade de cancelamento sem multa até o dia 99.
+   * Na janela 91–99, somente o suporte ROLE_ADMIN pode efetivar o cancelamento sem multa via PATCH /admin/clinics/{clinicId}/subscription. Gravar CANCELLED, cancelledAt e motivo opcional. Impedir cobrança no dia 100 e novas reservas, sem alterar approvalStatus. Manter acesso aos atendimentos já confirmados.
+4. **Dia 100 em diante (`ACTIVE_SUBSCRIPTION`)**:
+   * Início da fase paga (**R$ 99,00/mês por unidade**), mediante autorização contratual inicial e ausência de cancelamento até o dia 99.
+   * [A DEFINIR] Sem autorização no dia 100, não cobrar. Definir o acesso e o estado aplicável. No cancelamento voluntário, decidir também o momento de efeito, tratamento das solicitações ainda não confirmadas e reativação.
+5. **Inadimplência (`PAST_DUE` → `SUSPENSO`)**:
+   * **Atraso de 1 a 45 dias corridos (`PAST_DUE`)**: registra `pastDueSince`; novos agendamentos permanecem ativos até o 45º dia corrido de atraso.
+   * **Dia 46 de atraso** — alterar somente `subscriptionStatus` para `SUSPENSO`. Ocultar novas ofertas e manter acesso aos atendimentos já confirmados. A regularização comercial não altera a decisão de moderação.
+6. **Experiência Interna (Portal `/dashboard`)**:
    * O gestor consegue navegar por todas as rotas do portal: `/dashboard/agenda`, `/dashboard/servicos`, `/dashboard/financeiro` e `/dashboard/perfil`.
-   * Um banner fixo `ClinicActionBanner` é renderizado no topo do painel conforme o estado (`PENDENTE_APROVACAO_ADMIN`, `APROVADO` em período de teste de 90 dias, `SUSPENSO` por moderação ou vencimento do teste, `REJEITADO`).
-5. **Regra de Filtro da Vitrine Pública**:
-   * Quando a busca consumir serviços vinculados a cadastros de clínicas, deve retornar somente serviços de clínicas com `statusAprovacao === 'APROVADO'`.
-   * Enquanto a vitrine usar o catálogo mock demonstrativo sem vínculo com cadastros, preservar essas ofertas; o filtro por moderação está adiado em EVOL-006.
-6. **Escopo Pós-Backend (Roadmap — NÃO implementar agora)**:
-   * Disparo automático de e-mails por mudança de status ou proposta de R$ 99,00/mês (`EVOL-019`), envio de relatório trimestral (`EVOL-020`), ordenação administrativa de `/admin/clinicas` por vencimento do teste e abertura de dashboards individuais/consolidados de clínicas pelo admin (`EVOL-021`) ficam restritos ao Roadmap pós-backend.
+   * Um banner fixo `ClinicActionBanner` é renderizado no topo do painel conforme o estado (`PENDENTE_APROVACAO_ADMIN`, `APROVADO` em `TRIAL` 1–90d, `TRIAL_GRACE_PERIOD` 91–99d, `PAST_DUE` 1–45d, `SUSPENSO` no 46º dia ou por moderação, `REJEITADO`).
+7. **Regra de Filtro da Vitrine Pública**:
+   * Para serviços ativos, aplicar na vitrine e nas novas reservas a condição `approval_status = 'APROVADO' AND subscription_status IN ('TRIAL', 'TRIAL_GRACE_PERIOD', 'ACTIVE_SUBSCRIPTION', 'PAST_DUE')`.
+   * Separar indicadores de inadimplência (assinatura PAST_DUE ou SUSPENSO), saída voluntária (CANCELLED) e bloqueio administrativo (aprovação SUSPENSO). Nenhum evento comercial altera a moderação.
+   * Enquanto a vitrine usar o catálogo mock demonstrativo sem vínculo com cadastros, preservar essas ofertas; o filtro por moderação está adiado em `EVOL-006`.
+8. **Nota sobre estado do código mock**:
+   * O código mock atual (`src/services/clinicService.js` e `src/constants/billingConstants.js`) ainda reflete a regra anterior de suspensão imediata após 90 dias (`TRIAL_EXPIRED`) e permanece inalterado até autorização de atualização de código.
+9. **Escopo Pós-Backend (Roadmap — NÃO implementar agora)**:
+   * Disparo automático de e-mails por mudança de status ou proposta/cobrança de R$ 99,00/mês (`EVOL-019`), envio de relatório trimestral (`EVOL-020`), evolução completa do painel `/admin/clinicas` (`EVOL-021`) e visualização somente leitura pelo suporte (`EVOL-023` / `SPEC-14`) ficam no Roadmap pós-backend.
+
+##### 2.3 Validação Documental no Credenciamento (`ROLE_ADMIN`)
+
+* Além do CNPJ e dos dados jurídicos da empresa, o credenciamento prevê **verificação manual pelo suporte (`ROLE_ADMIN`)** dos seguintes documentos obrigatórios:
+  * Licença / alvará sanitário;
+  * CNES;
+  * Responsável técnico / registro profissional;
+  * Poderes do signatário.
+* Os arquivos são armazenados em bucket/prefixo privado no Cloudflare R2 (MinIO em dev) e rastreados na tabela `verification_documents` (`SPEC-13`), com fila de conferência e download via URL assinada em `docs/api/openapi.yaml` (`v0.4.0`).
+
+##### 2.4 Plano Inteligente da Grade `/admin/clinicas` (`EVOL-021`)
+
+* **Abas de fila rápida**:
+  1. Aguardando Aprovação (`PENDENTE_APROVACAO_ADMIN`);
+  2. Em Período Gratuito (1–90d);
+  3. Janela de Decisão (91–99d);
+  4. Ativas (R$ 99/mês);
+  5. Inadimplentes / Atenção (atraso 1–45d ou documento vencido);
+  6. Suspensas / Rejeitadas.
+* **Colunas essenciais**:
+  * **Clínica**: Nome Fantasia, CNPJ, cidade/bairro;
+  * **Status Operacional**;
+  * **Ciclo/Prazo**: ex. `Dia 82/90`, `Janela 94/99`, `Atraso 12/45d`;
+  * **Documentação**: ex. `OK`, `Pend. CNES/Alvará`, `Licença vencida`;
+  * **Menu de ações rápidas**: Aprovar, Ver documentos, Visualizar painel Suporte, Suspender/Rejeitar.
+* **Ordenação padrão**:
+  1. Janela crítica (91–99d) e clínicas próximas de vencer os 90d;
+  2. `PENDENTE_APROVACAO_ADMIN` (mais antiga primeiro);
+  3. `INADIMPLENTE` (`PAST_DUE`, mais próxima do 46º dia).
+* **Drawer lateral**:
+  * Ao clicar na linha, exibe dados do gestor, status de cada documento, histórico do trial e atalhos para o dashboard individual (`EVOL-021`) e para o modo visualização somente leitura (Suporte — `SPEC-14`).
+
+> **Origem das decisões (2026-12-17):** Decisão de alinhamento do produto/cliente (`2026-12-17`) + `Base_de_Conhecimento_GMS_2026.pdf` (Seção 08 págs. 8–9; Seção 09 pág. 10).
 
 ---
 
 #### 3. Fluxo, Navegação e Matriz de Casos Excepcionais
 
 ##### 3.1 Fluxo de Navegação do Usuário
-1. O gestor acessa `/cadastro-clinica` (seja por link direto ou via botão "Credenciar Minha Clínica" na Landing Page B2B, onde também lê sobre os 3 meses gratuitos e plano posterior de R$ 99,00/mês).
+1. O gestor acessa `/cadastro-clinica` (seja por link direto ou via botão "Credenciar Minha Clínica" na Landing Page B2B, onde também lê sobre os 90 dias gratuitos + 9 dias de janela de decisão e plano posterior de R$ 99,00/mês por unidade).
 2. Preenche os dados jurídicos informando **Razão Social** e **Nome Fantasia** separadamente.
-3. Preenche acesso (Etapa 2), contato direto do responsável (Etapa 3, aceitando 10 ou 11 dígitos sem trava do 3º dígito) e aceite (Etapa 4 com ciência do período de teste de 90 dias e plano mensal de R$ 99,00). Endereço/coordenadas e fotos continuam nas áreas vigentes, incluindo o perfil autenticado.
+3. Preenche acesso (Etapa 2), contato direto do responsável (Etapa 3, aceitando 10 ou 11 dígitos sem trava do 3º dígito) e aceite (Etapa 4 com ciência do ciclo escalonado 90+9 dias, plano mensal de R$ 99,00 por unidade e regra de inadimplência). Endereço/coordenadas e fotos continuam nas áreas vigentes, incluindo o perfil autenticado.
 4. Ao clicar em "Concluir Credenciamento":
    * Os dados são armazenados via `clinicService.js`.
    * O status de aprovação é definido como `PENDENTE_APROVACAO_ADMIN`.
@@ -121,7 +182,8 @@ Permitido (com banner de alerta)   BLOQUEADO (Invisível na vitrine)
 | **Razão Social igual ao Nome Fantasia** | O usuário digita o mesmo texto nos dois campos. | O sistema aceita sem erros, mas mantém a gravação de ambas as chaves de forma independente. |
 | **Telefone direto com 10 dígitos ou 3º dígito livre (Etapa 3)** | Gestor informa fixo ou celular corporativo cujo 3º dígito após o DDD não começa por `9`. | Sistema aceita qualquer número com DDD brasileiro válido e 10 ou 11 dígitos, aplicando máscara dinâmica e preservando o telefone comercial em `/dashboard/perfil`. |
 | **CNPJ duplicado** | Não haverá checagem de unicidade na fase mock. | Adiar a consulta de duplicidade à futura base de dados; manter validação local do formato e DV. |
-| **Vencimento dos 90 dias de teste sem assinatura** | `now > trialEndsAt` e `subscriptionStatus !== 'ACTIVE_SUBSCRIPTION'`. | `clinicService.js` atualiza a clínica para `SUSPENSO` (`TRIAL_EXPIRED`) e `ClinicActionBanner` solicita adesão ao plano de R$ 99,00/mês. |
+| **Fim dos 90 dias (`TRIAL_GRACE_PERIOD`)** | Dias 91 a 99 após aprovação. | Extensão sem cobrança com possibilidade de cancelamento sem multa até o dia 99; sem cancelamento e com autorização contratual inicial, passa a `ACTIVE_SUBSCRIPTION` (R$ 99,00/mês por unidade) no dia 100. |
+| **Inadimplência (`PAST_DUE` → `SUSPENSO`)** | Atraso de 1 a 45 dias vs. 46º dia corrido. | De 1 a 45 dias corridos (`PAST_DUE`), novos agendamentos seguem ativos. No 46º dia corrido, transita para `SUSPENSO` (bloqueando novos agendamentos e preservando acesso aos atendimentos já confirmados). |
 | **Tentativa de Forçar Exibição Pública sem Aprovação** | Chamada de busca de exames tenta consultar IDs de clínica pendente ou suspensa. | O hook/filtro de serviços descarta os resultados de clínicas não aprovadas, retornando array vazio de exames para o paciente. |
 | **Rejeição pelo Administrador** | Administrador marca `statusAprovacao = 'REJEITADO'`. | O banner do dashboard atualiza a mensagem: *"Credenciamento não aprovado. Entre em contato com o suporte para regularizar suas pendências cadastrais."* |
 
@@ -131,7 +193,7 @@ Permitido (com banner de alerta)   BLOQUEADO (Invisível na vitrine)
 
 * [x] O formulário em `/cadastro-clinica` possui os campos distintos de **Razão Social** e **Nome Fantasia**, ambos com validação de obrigatoriedade.
 * [x] Etapa 3 identifica explicitamente o **telefone/WhatsApp direto do responsável**, aceita 10 ou 11 dígitos após DDD válido sem trava do 3º dígito, e `getClinicProfile()` não sobrescreve o telefone comercial do perfil com o telefone do gestor.
-* [x] A visão B2B da Landing, a Etapa 4 do credenciamento e o banner do `/dashboard` comunicam claramente os **3 meses (90 dias) gratuitos após aprovação** e a assinatura posterior de **R$ 99,00/mês**, com suspensão automática (`SUSPENSO`) ao término do prazo sem adesão.
+* [x] **Histórico do mock v1** — comunicação do ciclo original de 90 dias. A comunicação revisada permanece pendente nos critérios de 17/12.
 * [x] As etapas e os campos atuais do wizard permanecem funcionais; endereço/coordenadas seguem no fluxo vigente e as fotos continuam no perfil `/dashboard/perfil`, sem inclusão de novos campos dessas áreas no wizard.
 * [x] A submissão do credenciamento grava a clínica com o status `statusAprovacao: 'PENDENTE_APROVACAO_ADMIN'`.
 * [x] Ao acessar `/dashboard`, a clínica pendente visualiza o banner `ClinicActionBanner` informando que o cadastro está sob análise administrativa.
@@ -139,6 +201,15 @@ Permitido (com banner de alerta)   BLOQUEADO (Invisível na vitrine)
 * [x] O utilitário `clinicSignupValidation.js` valida o CNPJ por algoritmo de DV e mascara telefone e CNPJ adequadamente.
 * [x] O componente `PasswordInput.jsx` é reutilizado nos campos de senha do credenciamento.
 * [x] Nenhum emoji é utilizado na interface dos formulários ou modais, mantendo ícones vetoriais profissionais.
+
+##### Critérios de aceite adicionais — Revisão 2026-12-17 *(pendentes de implementação em código)*
+
+* [ ] Atualizar textos da visão B2B da Landing, Etapa 4 do credenciamento e `ClinicActionBanner` para refletir o ciclo escalonado `90+9` dias, R$ 99,00/mês por unidade no dia 100 e suspensão de novos agendamentos apenas no 46º dia corrido de atraso.
+* [ ] Testar regularização de uma unidade com suspensão administrativa independente. A unidade deve continuar indisponível para novos pedidos.
+* [ ] Atualizar `clinicService.js` / backend (`SPEC-13`) para os estados `TRIAL`, `TRIAL_GRACE_PERIOD`, `ACTIVE_SUBSCRIPTION`, `PAST_DUE`, `SUSPENSO` e `CANCELLED` (preservando acesso aos atendimentos já confirmados em `SUSPENSO`).
+* [ ] Testar os dois limites da janela, tentativa de autocancelamento, bloqueio da conversão após cancelamento e preservação de sanção administrativa.
+* [ ] Implementar fluxo de validação documental manual pelo suporte (`verification_documents`: alvará sanitário, CNES, responsável técnico e poderes do signatário) conforme `SPEC-13`.
+* [ ] Implementar a grade inteligente `/admin/clinicas` com as 6 abas de fila rápida, colunas essenciais, ordenação padrão prioritária e drawer lateral (`EVOL-021` + atalho para `SPEC-14`).
 
 ---
 
@@ -149,7 +220,7 @@ Este adendo consolida decisões posteriores e prevalece sobre trechos anteriores
 ##### Decisões de escopo confirmadas
 
 * O wizard mantém suas etapas e comportamento atuais. Nesta SPEC, a alteração cadastral obrigatória é separar Razão Social (`legalName`) e Nome Fantasia (`tradeName`), ambos obrigatórios, além de flexibilizar o telefone direto do responsável na Etapa 3 (10 ou 11 dígitos após DDD válido, sem trava do 3º dígito) e mantê-lo isolado do telefone comercial público em `/dashboard/perfil`.
-* Ao ser aprovada (`APROVADO`), a clínica inicia o período de teste gratuito e ilimitado de **90 dias** (`trialStartedAt`, `trialEndsAt`). Se expirar sem assinatura mensal de **R$ 99,00/mês**, transita automaticamente para `SUSPENSO`. Disparo de e-mails automáticos, relatório trimestral e evolução da tela administrativa pertencem ao Roadmap (`EVOL-019` a `EVOL-021`), fora desta fase mock.
+* Ao ser aprovada (`APROVADO`), a clínica inicia o ciclo escalonado de **90+9 dias**: dias 1–90 (`TRIAL`, gratuito ilimitado, com relatório individual de evolução no dia 90), dias 91–99 (`TRIAL_GRACE_PERIOD`, sem cobrança e cancelamento sem multa até o dia 99) e dia 100+ (`ACTIVE_SUBSCRIPTION`, **R$ 99,00/mês por unidade**). Em inadimplência, `PAST_DUE` mantém novos agendamentos por 45 dias corridos; no 46º dia corrido transita para `SUSPENSO`, bloqueando novos agendamentos e preservando acesso aos atendimentos já confirmados. Disparo de e-mails automáticos, relatório trimestral, evolução completa de `/admin/clinicas` e modo visualização somente leitura pertencem ao Roadmap (`EVOL-019` a `EVOL-021` e `EVOL-023` / `SPEC-14`).
 * Endereço e coordenadas mantêm o fluxo/fallback já existente; não adicionar novas exigências de endereço ou geolocalização ao wizard nesta etapa. A galeria de fotos continua no perfil autenticado da clínica (`/dashboard/perfil`).
 * A verificação de CNPJ duplicado fica fora do mock e será implementada com a futura base de dados. O CNPJ continua sujeito à validação local de formato e dígitos verificadores.
 * O cadastro novo inicia como `PENDENTE_APROVACAO_ADMIN`. Enquanto pendente, suspenso (`SUSPENSO`) ou rejeitado (`REJEITADO`), a clínica pode acessar o dashboard, mas seus serviços não aparecem na vitrine. Somente `APROVADO` publica serviços.
@@ -181,14 +252,14 @@ Contrato definido: o modal da landing valida o usuario `gerir_e_confiar` e a sen
 
 #### Andamento
 
-Etapas 1 (escopo), 2 (entrada admin), 3 (campos jurídicos separados, telefone direto do gestor sem trava do 3º dígito e isolamento do perfil público), 4 (persistência do status, ciclo de 90 dias gratuitos após aprovação + plano R$ 99,00/mês, suspensão automática pós-vencimento e transparência na Landing B2B/Etapa 4) e 5 (listagem e ações administrativas de moderação) concluídas e validadas com `lint_applet` e `compile_applet`. A etapa 6 permanece adiada: o catálogo público segue com os dados mock demonstrativos até a integração com cadastros reais (EVOL-006).
+Etapas 1 (escopo), 2 (entrada admin), 3 (campos jurídicos separados, telefone direto do gestor sem trava do 3º dígito e isolamento do perfil público), 4 (persistência do status e primeira versão do ciclo de 90 dias gratuitos no mock) e 5 (listagem e ações administrativas de moderação) foram concluídas em `2026-11-18` e validadas com `lint_applet` e `compile_applet`. Em `2026-12-17`, a documentação foi revisada para incorporar o ciclo escalonado `90+9` dias + inadimplência de 45 dias, a validação documental manual pelo suporte e o plano inteligente da grade `/admin/clinicas` (ainda pendentes de aplicação no código mock/backend). A etapa 6 permanece adiada: o catálogo público segue com os dados mock demonstrativos até a integração com cadastros reais (`EVOL-006`).
 
 #### Status
 
-A SPEC-05 permanece EM ANDAMENTO apenas pelo adiamento da etapa 6 (`EVOL-006`). Todos os requisitos de credenciamento, validação da Etapa 3, período de teste de 90 dias e transparência do plano mensal de R$ 99,00 estão concluídos.
+A SPEC-05 permanece **EM ANDAMENTO** pelo adiamento da etapa 6 (`EVOL-006`) e pelos critérios da revisão documental de `2026-12-17` (ciclo `90+9+45d`, validação documental manual e plano da grade `/admin/clinicas`), pendentes de implementação em código.
 
 ### Acompanhamento posterior (fora do escopo concluído)
 
-- A refatoração de `ClinicSignupPage` para reutilizar `FormField` e `formUtils` está mapeada em EVOL-007; a padronização de chamadas assíncronas com TanStack Query está em EVOL-008.
-- A mensagem de validação do nome fantasia e as alegações quantitativas da visão clínica estão em EVOL-009.
-- Disparo automático de e-mails de moderação/proposta R$ 99,00 (`EVOL-019`), relatório trimestral de métricas (`EVOL-020`) e ordenação/dashboards de clínicas no painel administrativo (`EVOL-021`) estão reservados ao Roadmap pós-backend.
+- A refatoração de `ClinicSignupPage` para reutilizar `FormField` e `formUtils` está mapeada em `EVOL-007`; a padronização de chamadas assíncronas com TanStack Query está em `EVOL-008`.
+- A mensagem de validação do nome fantasia e as alegações quantitativas da visão clínica estão em `EVOL-009`.
+- Disparo automático de e-mails de moderação/proposta R$ 99,00 (`EVOL-019`), relatório trimestral de métricas (`EVOL-020`), evolução do painel `/admin/clinicas` (`EVOL-021`) e visualização somente leitura pelo suporte (`EVOL-023` / `SPEC-14`) estão reservados ao Roadmap pós-backend.

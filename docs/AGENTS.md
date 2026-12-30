@@ -51,9 +51,9 @@ Este documento contém as **regras permanentes e inegociáveis** do projeto *Ger
 
 ## 4. Máquina de Estados e Regras de Negócio de Agendamentos
 - **Contrato de negócio aprovado**: `docs/specs/SPEC-09_Modelo_de_Cobranca_e_Maquinas_de_Estado.md`. A SPEC-08 foi substituída pela SPEC-09; não referenciar a SPEC-08 como fonte de regras.
-- **Duas máquinas independentes**: Agendamento (Máquina 1) e Taxa do Pedido do Paciente / `orderFee` (Máquina 2). Nunca misturar status de pagamento no enum do agendamento.
+- **Duas máquinas independentes**: Agendamento (Máquina 1) e Taxa por Clínica no Pedido do Paciente / `orderFee` (Máquina 2). Nunca misturar status de pagamento no enum do agendamento.
 - **Status operacional do agendamento** — compartilhado entre paciente, clínica e admin (mesmo enum nas três pontas): `SOLICITADO`, `CONFIRMADO_CLINICA`, `REALIZADO`, `NAO_COMPARECEU`, `CANCELADO`. Código novo não deve acrescentar `PAGO`, `PENDENCIA_PAGAMENTO`, `FINALIZADO`, `AGUARDANDO_PAGAMENTO` nem `ESTORNO_SOLICITADO` como status de agendamento.
-- **Status da taxa única do pedido (`orderFee`)**: `AGUARDANDO_CONFIRMACAO`, `PENDENTE_PAGAMENTO`, `PAGA`, `ISENTA`.
+- **Status da taxa por clínica no pedido (`orderFee`)**: `AGUARDANDO_CONFIRMACAO`, `PENDENTE_PAGAMENTO`, `PAGA`, `ISENTA`.
 - **Cores Oficiais dos Estados do Agendamento (Tailwind)**:
   - `SOLICITADO`: Azul (`blue-500` / `bg-blue-50 text-blue-700 border-blue-200`).
   - `CONFIRMADO_CLINICA`: Amarelo/Âmbar (`amber-500` / `bg-amber-50 text-amber-700 border-amber-200`).
@@ -61,7 +61,7 @@ Este documento contém as **regras permanentes e inegociáveis** do projeto *Ger
   - `NAO_COMPARECEU`: Cinza (`slate-600` / `bg-slate-100 text-slate-700 border-slate-300`).
   - `CANCELADO`: Vermelho (`red-500` / `bg-red-50 text-red-700 border-red-200`).
 - **Lógica de Transições** (SPEC-09 §4.1):
-  - A ação **"Confirmar Agendamento"** só é permitida quando o status for `SOLICITADO`. Na primeira confirmação de qualquer item do pedido, gera-se o **token único de 6 caracteres por `orderId`** para apresentação presencial na clínica, e a `orderFee` do pedido passa para `PENDENTE_PAGAMENTO`.
+  - A ação **"Confirmar Agendamento"** só é permitida quando o status for `SOLICITADO`. Na primeira confirmação de qualquer item do grupo daquela clínica, gera-se o **token único de 6 caracteres por par `(orderId, clinicId)`** para apresentação presencial na clínica, e a `orderFee` do grupo passa para `PENDENTE_PAGAMENTO`.
   - **Check-in e conclusão são etapas separadas**: o check-in por token grava `checkedInAt` e habilita "Marcar realizado"; a transição para `REALIZADO` é uma ação explícita posterior da clínica.
   - `REALIZADO` exige `checkedInAt` preenchido. Busca manual registrada como `checkInMethod: MANUAL`.
   - Reversão `NAO_COMPARECEU` → `REALIZADO` permitida apenas por token (prova de guichê), registrada como `checkInMethod: MANUAL_REVERSAL` + `attendanceDispute: true`.
@@ -69,8 +69,9 @@ Este documento contém as **regras permanentes e inegociáveis** do projeto *Ger
   - `CANCELADO` é terminal no agendamento. `REALIZADO` e `NAO_COMPARECEU` não recebem estorno no próprio status.
   - Transições devem ser centralizadas em funções puras (`getAvailableActions(status, role)` e `canTransition(from, to, role)`).
   - **Confirmação do paciente** (`patientAttendance`): solicitada apenas para agendamentos com data passada que ainda estejam em `CONFIRMADO_CLINICA`. Se a clínica já marcou `REALIZADO`, o paciente não é questionado.
-  - **Taxa da plataforma (paga pelo paciente)**: valor **único de R$ 5,00 por pedido (`orderId`)**, independentemente da quantidade de clínicas ou exames no pedido, e sem isenção por convênio. O paciente pode quitar via portal após a confirmação da clínica ou comparecer presencialmente com o token; se houver qualquer pedido com `orderFee === 'PENDENTE_PAGAMENTO'`, o paciente fica bloqueado de concluir um novo pedido até quitar a pendência. A clínica recebe o valor dos procedimentos diretamente do paciente (ou via guia de convênio) e não sofre cobrança de taxa pela plataforma.
-  - **Modelo comercial da clínica e Financeiro (`/dashboard/financeiro`)**: após aprovação administrativa (`APROVADO`), a clínica recebe **3 meses (90 dias) de uso gratuito ilimitado**. Ao fim dos 90 dias sem adesão ao plano mensal de **R$ 99,00/mês**, o status transita automaticamente para `SUSPENSO` até regularização (`SPEC-05`). No painel `/dashboard/financeiro`, os 3 `StatCard` seguem a ordem `3 → 2 → 1` (*Receita pendente de validação* → *Receita confirmada* → *Exame realizado*), acompanhados do gráfico de progressão filtrável por Ano e Mês (Realizados vs. Pendentes e Particular vs. Convênio).
+  - **Taxa da plataforma (paga pelo paciente)**: R$ 5,00 por clínica no pedido `(orderId, clinicId)`, independentemente do número de exames do grupo e sem isenção por convênio. O paciente pode quitar via portal após a confirmação da clínica ou comparecer presencialmente com o token; se houver qualquer grupo com `orderFee.status === 'PENDENTE_PAGAMENTO'`, o paciente fica bloqueado de concluir um novo pedido até quitar a pendência. A clínica recebe o valor dos procedimentos diretamente do paciente (ou via guia de convênio) e não sofre cobrança de taxa pela plataforma.
+  - **Modelo comercial da clínica e Financeiro (`/dashboard/financeiro`)**: após aprovação administrativa (`APROVADO`), a clínica segue o ciclo escalonado **`90+9` dias** (`SPEC-05`): dias 1–90 em `TRIAL` gratuito ilimitado (com relatório individual de evolução no dia 90), dias 91–99 em `TRIAL_GRACE_PERIOD` sem cobrança e com cancelamento sem multa, e dia 100 em diante em `ACTIVE_SUBSCRIPTION` (**R$ 99,00/mês por unidade**, mediante autorização contratual inicial e ausência de cancelamento). Em inadimplência (`PAST_DUE`), novos agendamentos permanecem ativos até 45 dias corridos de atraso; a suspensão (`SUSPENSO`) ocorre apenas no **46º dia corrido**, preservando o acesso aos atendimentos já confirmados. A suspensão comercial restringe novas reservas sem sobrescrever a moderação. No painel `/dashboard/financeiro`, os 3 `StatCard` seguem a ordem `3 → 2 → 1` (*Receita pendente de validação* → *Receita confirmada* → *Exame realizado*), acompanhados do gráfico de progressão filtrável por Ano e Mês (Realizados vs. Pendentes e Particular vs. Convênio). Na janela 91–99, somente o suporte ROLE_ADMIN pode efetivar o cancelamento sem multa via PATCH /admin/clinics/{clinicId}/subscription. Gravar CANCELLED, cancelledAt e motivo opcional. Impedir cobrança no dia 100 e novas reservas, sem alterar approvalStatus.
+  - **Referência vigente** — OpenAPI 0.5.0 e SPEC-26. O mock v2 separa taxa e token por `(orderId, clinicId)` e permite consultar o token antes de confirmar a chegada por agendamento. O ciclo comercial da SPEC-05 permanece pendente no mock, que ainda suspende após 90 dias sem adesão. Itens [A DEFINIR] exigem decisão antes de codificar o respectivo fluxo.
 - Google Auth e WhatsApp continuam na SPEC-07 / EVOL-005 e não fazem parte da máquina de agendamento.
 ---
 
@@ -114,10 +115,20 @@ Este documento contém as **regras permanentes e inegociáveis** do projeto *Ger
 ---
 
 ## 8. Verificação Obrigatória Antes de Concluir Tarefas
-Antes de considerar qualquer modificação de código concluída:
+Antes de considerar qualquer modificação de código concluída, executar `npm run verify` na raiz. O comando roda a suíte versionada (`npm test`), lint e build em sequência. Corrigir falhas da automação e repetir a verificação completa. Registrar no PRD os resultados e distinguir falhas conhecidas de aprovações.
 1. **Linter**: O comando de lint (`npm run lint` ou ferramenta `lint_applet`) deve rodar sem erros.
 2. **Build**: A aplicação deve compilar com sucesso (`compile_applet` ou `npm run build`).
 3. **Sem Quebras de Regressão**: Nenhuma rota ou componente existente deve ter suas props ou estilização quebradas.
+
+---
+
+### 8.1 Falhas, decisões e testes de regressão
+
+1. Ao identificar uma falha, reproduzir com dados fictícios, verificar se já existe no mapa e registrar imediatamente em `docs/prd/mapa-regressoes.md`. Vincular ID, data, SPEC, PRD, ambiente, passos, resultado observado, impacto e evidências sem dados pessoais. Separar problemas do produto e do teste.
+2. Consultar a decisão vigente. Se o usuário ainda não definiu como solucionar o caso, perguntar com exemplos e opções e aguardar a resposta antes de alterar o comportamento afetado. Não inventar o resultado esperado. Continuar as tarefas independentes.
+3. Registrar a decisão, data e critério de aceite. Antes da correção, criar ou ampliar um teste automatizado associado ao ID e confirmar que ele reproduz a falha. Para decisão pendente, documentar a reprodução sem cristalizar o defeito como regra. Para adiamento expresso, identificar a pendência, o teste e a condição de retomada. Não desativar testes para obter aprovação.
+4. Aplicar a solução decidida assim que autorizada, conforme a SPEC ativa e o Gatekeeper. Confirmar o teste específico e executar `npm run verify`. Se a automação for inviável, registrar o impedimento e consultar o usuário sobre a cobertura antes do fechamento.
+5. Fechar o registro somente com evidências de correção, mantendo o teste ativo. Sincronizar mapa, SPEC e PRD, preservando o histórico. Se houver recorrência, reabrir o mesmo ID. Agentes de auditoria somente reportam quando esta for sua atribuição.
 
 ---
 
@@ -140,7 +151,7 @@ Antes de considerar qualquer modificação de código concluída:
 ---
 
 ## 10. Protocolo de Fechamento de Ciclo e Rastreabilidade (Done & Sync)
-Ao concluir com sucesso a implementação de qualquer tarefa (após validação positiva de linter e build):
+Ao concluir com sucesso a implementação de qualquer tarefa (após validação positiva dos testes de regressão, linter e build):
 1. **Atualização da Spec Ativa (`docs/specs/SPEC-*.md`)**:
    - Marcar todos os checkboxes dos Critérios de Aceite (DoD - Seção 6) implementados como concluídos: `- [x]`.
    - Atualizar o status do cabeçalho da spec para `Status: CONCLUÍDO` e preencher a data de conclusão.

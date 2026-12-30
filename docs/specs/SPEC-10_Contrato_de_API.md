@@ -1,11 +1,16 @@
 # SPEC-10: Contrato de API (fonte da verdade: `docs/api/openapi.yaml`)
 
 - **Status**: CONCLUÍDO
+- **Contrato vigente em 22/12/2026**: [OpenAPI 0.5.0](../api/openapi.yaml). [SPEC-26](SPEC-26-integridade-pedidos-tokens-taxas-clinica.md) atualiza a recepção. Marcos anteriores permanecem históricos.
 - **Data de Início**: 2026-11-05
 - **Data de Conclusão**: 2026-11-19
 - **Documento PRD de Referência**: `docs/prd/roadmap-evolucao.md` (EVOL-002, EVOL-015, EVOL-016; EVOL-008 como pré-requisito da SPEC-11)
 - **Natureza**: documentação. Esta spec **não cria código de backend, banco de dados nem integração real**. Ela fixa o contrato que o front e o futuro backend Spring Boot vão obedecer.
-- **Relação com outras specs**: descreve o estado-alvo definido na SPEC-09 (já concluída no mock sem status `PAGO`, com máquina independente `orderFee`) e na SPEC-05 (trial de 90 dias + R$ 99,00/mês). Alimenta a SPEC-11 (camada de integração do front). A autorização para iniciar o backend (EVOL-002) **não é concedida por esta spec** (ver ADR 6).
+- **Dependências**: SPEC-05 (90+9 dias e atraso 45/46), SPEC-06 (carteirinha), SPEC-09 (taxa e token por clínica), SPEC-13 e SPEC-14. A implementação do backend e a integração da SPEC-11 continuam pendentes.
+
+> A revisão inicialmente identificada como v0.3.2 passou a v0.4.0. Frente à v0.3.1, as rotas de pagamento e isenção exigem a clínica no caminho. Order remove checkInToken, tokenIssuedAt e orderFee singulares. OrderFee inclui clinicId e clinicName. ClinicSubscriptionStatus substitui TRIAL_EXPIRED pelas fases abaixo. OrderItemRequest exige número e validade no convênio.
+
+> **Nota de evolução (2026-12-17):** O entregável `v0.3.0` desta spec permanece **CONCLUÍDO** como marco histórico. A fonte da verdade ativa em `docs/api/openapi.yaml` evoluiu para `v0.3.1` (`SPEC-13`) e **`v0.4.0`** (`2026-12-17`), incorporando: taxa/token por par `(orderId, clinicId)` (novas rotas `POST /orders/{orderId}/clinics/{clinicId}/fee/pay` e `POST /admin/order-fees/{orderId}/clinics/{clinicId}/waive`, além de `clinicTokens[]` e `orderFees[]` em `Order`), `insuranceCardNumber`/`insuranceCardExpiryDate` obrigatórios em CONVENIO, ciclo `ClinicSubscriptionStatus` `90+9+45d` (`TRIAL`, `TRIAL_GRACE_PERIOD`, `ACTIVE_SUBSCRIPTION`, `PAST_DUE`, `SUSPENSO`, `CANCELLED`), endpoints de `verification_documents` e endpoints de visualização somente leitura/auditoria da `SPEC-14` (`/admin/support-views` e `/admin/access-logs`).
 
 > **Instrução para a IA/Agente:** Antes de iniciar a implementação, audite este documento contra o checklist da Seção 7. Se houver qualquer campo com "[A DEFINIR]" ou ambiguidade em regras críticas, **NÃO assuma nem implemente**. Questione o desenvolvedor pontualmente no chat.
 
@@ -36,7 +41,7 @@
 
 ### ADR 3 — Catálogo vem da API (base de dados), alimentado pelos cadastros
 - Resposta à pergunta do desenvolvedor: **sim, deve existir uma API para consumir o catálogo**. Os exames/serviços exibidos na vitrine são os **serviços cadastrados pelas clínicas aprovadas**; conforme as clínicas cadastram, a vitrine é populada.
-- `GET /catalog/offers` é a fonte da vitrine (somente serviços ativos de clínicas `APROVADO`, o que resolve a etapa 6 da SPEC-05 / EVOL-006 no servidor).
+- `GET /catalog/offers` é a fonte da vitrine (somente serviços ativos de clínicas `APROVADO` com assinatura em TRIAL, TRIAL_GRACE_PERIOD, ACTIVE_SUBSCRIPTION ou PAST_DUE, o que resolve a etapa 6 da SPEC-05 / EVOL-006 no servidor).
 - `GET /catalog/procedures` (catálogo padrão de sugestões para o autopreenchimento do cadastro de serviço) **permanece no contrato**; o backend o serve a partir de carga inicial (seed). No **modo `mock`** o adaptador continua lendo `src/data/standardCatalog.js` e `src/data/catalogData.js`.
 - **Ponto de atenção registrado para a SPEC-11**: hoje a vitrine parte de `STANDARD_PROCEDURES_CATALOG` e procura a oferta da clínica (`getClinicService`). No modo `http` a vitrine passa a listar **ofertas** (`Offer`) diretamente. Enquanto não houver clínica aprovada com serviços, a lista fica vazia; a carga inicial de clínicas demonstrativas aprovadas é decisão da SPEC do backend, não desta.
 
@@ -64,7 +69,7 @@
 - **Objetivo da Tarefa**: declarar `docs/api/openapi.yaml` como contrato único entre front e backend, fixar convenções (decimais, erros RFC 7807, JWT por perfil, `clinicId`/`patientId` vindos do token, `orderId` legível) e mapear cada função mock a um endpoint.
 - **Rota(s) da Aplicação**: nenhuma rota do front é alterada.
 - **Arquivo(s) Alvo**:
-  - Editado: `docs/api/openapi.yaml` (versão `0.3.0`, aplicando os ajustes da Seção 2.6)
+  - Editado: `docs/api/openapi.yaml` (versão histórica `0.3.0`, aplicando os ajustes da Seção 2.6)
   - Novo: `docs/specs/SPEC-10_Contrato_de_API.md` (este arquivo)
   - Editado (sincronização): `docs/prd/roadmap-evolucao.md` (EVOL-002 e EVOL-015 referenciam a SPEC-10), `AGENTS.md` §9 (já cita a SPEC-10; conferir referência)
   - **Nenhum arquivo em `src/` é alterado.**
@@ -97,9 +102,9 @@
 |---|---|
 | Público | `POST /auth/patients/register`, `POST /auth/clinics/register`, `POST /auth/login`, `POST /auth/admin/login`, `GET /insurances`, `GET /catalog/procedures`, `GET /catalog/offers`, `GET /clinics/{clinicId}/availability`, `GET /locations/search` |
 | Qualquer autenticado | `POST /auth/logout`, `POST /auth/refresh` (somente cliente MOBILE) |
-| `ROLE_USUARIO` | `/patients/me` (GET/PUT — atualiza e-mail, telefone e convênios), `/patients/me/orders`, `/patients/me/pending-fees`, `/patients/me/pending-attendance`, `/appointments/{id}/attendance`, `/orders/validate`, `/orders`, `/orders/{orderId}/fee/pay` |
-| `ROLE_CLINICA` | `/clinics/me`, `/clinics/me/profile`, `/clinics/me/photos*`, `/clinics/me/services*`, `/clinics/me/appointments`, `/appointments/{id}/transitions`, `/clinics/me/check-in`, `/clinics/me/check-in/manual` |
-| `ROLE_ADMIN` | `/admin/clinics*`, `/admin/order-fees`, `/admin/order-fees/{orderId}/waive`, `/admin/appointments` |
+| `ROLE_USUARIO` | `/patients/me` (GET/PUT — atualiza e-mail, telefone e convênios), `POST /patients/me/documents`, `/patients/me/orders`, `/patients/me/pending-fees`, `/patients/me/pending-attendance`, `/appointments/{appointmentId}/attendance`, `/orders/validate`, `/orders`, `/orders/{orderId}/clinics/{clinicId}/fee/pay` |
+| `ROLE_CLINICA` | `/clinics/me`, `/clinics/me/profile`, `/clinics/me/documents` (GET/POST), `POST /clinics/me/subscription/activate`, `/clinics/me/photos*`, `/clinics/me/services*`, `/clinics/me/appointments`, `/appointments/{appointmentId}/transitions`, `/clinics/me/check-in/preview`, `/clinics/me/check-in`, `/clinics/me/check-in/manual` |
+| `ROLE_ADMIN` | `/admin/clinics*`, `/admin/order-fees`, `/admin/order-fees/{orderId}/clinics/{clinicId}/waive`, `/admin/appointments`, `/admin/verification-documents*`, `POST /admin/support-views`, `GET /admin/access-logs` |
 
 ### 2.3 Matriz mock → endpoint
 | Função / dado mock atual | Endpoint do contrato | Observação |
@@ -113,23 +118,26 @@
 | `getClinicProfile` / `saveClinicProfile` | `GET` / `PUT /clinics/me/profile` | Telefone comercial do perfil isolado do telefone do gestor |
 | `addClinicPhoto` / `setClinicCoverPhoto` / `deleteClinicPhoto` | `POST /clinics/me/photos`, `PUT .../{id}/cover`, `DELETE .../{id}` | Upload multipart (não base64) |
 | `getClinicServices` / `saveClinicService` / `toggleClinicServiceStatus` / `deleteClinicService` | `GET`/`POST /clinics/me/services`, `PUT`/`DELETE .../{id}`, `PATCH .../{id}/status` | `resetClinicServicesToDefault` é utilitário exclusivo do mock |
-| `getRegisteredClinics` / `updateClinicApprovalStatus` / `normalizeClinicTrialState` / `getClinicTrialRemainingDays` | `GET /admin/clinics`, `PATCH /admin/clinics/{id}/status`, `GET /clinics/me` | Aprovar inicia trial de 90 dias (`trialStartedAt`/`trialEndsAt`); vencido sem adesão a R$ 99,00/mês passa a `SUSPENSO`. Cálculo de dias restantes ocorre sobre os timestamps da API. E-mails, ordenação por trial e dashboards admin pertencem a EVOL-019..021 |
+| Moderação e assinatura | `GET /admin/clinics`, `PATCH /admin/clinics/{clinicId}/status` e `PATCH /admin/clinics/{clinicId}/subscription` | Filtrar por status, subscriptionStatus e queue. Aplicar SPEC-05 sem sobrescrever moderação pelo atraso. |
 | Login admin mock (`gerir_e_confiar`) | `POST /auth/admin/login` | Credencial fixa some do front |
 | `STANDARD_PROCEDURES_CATALOG` | `GET /catalog/procedures` | Mock mantém o arquivo |
 | `MOCK_SERVICES_CATALOG` + `getClinicService` | `GET /catalog/offers` | Ver ADR 3 |
 | `getAvailableClinicSlots` | `GET /clinics/{id}/availability` | |
 | `findMockLocations` | `GET /locations/search` | EVOL-002 |
 | `createAppointmentOrder` | `POST /orders` (+ `POST /orders/validate`) | Preço e nomes vêm do servidor; bloqueia com `409 FEE_PAYMENT_PENDING` ou `ATTENDANCE_PENDING` |
-| `getAppointmentsForPatient` | `GET /patients/me/orders` | Inclui `checkInToken` e `orderFee` |
-| `ensureOrderFeeCreated` / `activateOrderFeeOnConfirm` / `exemptOrderFeeIfAllCancelled` | Transições internas em `POST /orders` e `POST /appointments/{id}/transitions` | Máquina `orderFee` executada atomicamente no servidor |
+| `getAppointmentsForPatient` | `GET /patients/me/orders` | Cada pedido retorna `appointments[]`, `clinicTokens[]` e `orderFees[]`. Associar pelo clinicId dentro do pedido. Token restrito ao titular. |
+| `ensureOrderFeeCreated` / `activateOrderFeeOnConfirm` / `exemptOrderFeeIfAllCancelled` | Transições internas em `POST /orders` e `POST /appointments/{appointmentId}/transitions` | Máquina `orderFee` executada atomicamente por par (orderId, clinicId) no servidor |
 | `getOrderFeesForPatient` / `getOrderFees*Sync` / `getPendingOrderFeesSync` / `getOrderFeeByOrderIdSync` | `GET /patients/me/orders`, `GET /patients/me/pending-fees`, `GET /admin/order-fees` | Leitura síncrona local é substituída por resposta paginada/lista da API |
-| `payOrderFee` | `POST /orders/{orderId}/fee/pay` | Taxa única de R$ 5,00 paga pelo paciente após confirmação |
-| `waiveOrderFee` | `POST /admin/order-fees/{orderId}/waive` | Isenção excepcional administrativa (`ROLE_ADMIN`) |
+| `payOrderFee` | `POST /orders/{orderId}/clinics/{clinicId}/fee/pay` | Taxa de R$ 5,00 da clínica indicada paga pelo paciente após confirmação |
+| `waiveOrderFee` | `POST /admin/order-fees/{orderId}/clinics/{clinicId}/waive` | Isenção excepcional administrativa (`ROLE_ADMIN`) |
+| Conferência manual | `GET /admin/verification-documents`, `PATCH /admin/verification-documents/{documentId}` e `GET /admin/verification-documents/{documentId}/download-url` | Fila e URL assinada privadas, separadas da visualização de suporte. |
+| Visualização e auditoria | `POST /admin/support-views` e `GET /admin/access-logs` | Justificativa de 5 a 300 caracteres. Log antes da resposta, 503 sem dados em falha de auditoria e paginação de logs. |
 | `getAppointments` (clínica) | `GET /clinics/me/appointments` | Nunca expõe `checkInToken` |
-| `updateAppointmentStatus` | `POST /appointments/{id}/transitions` | Regras puras de `appointmentStateMachine.js` espelhadas no servidor |
-| `checkInByToken` / `resetTokenCheckInLock` / `getTokenCheckInAttemptState` | `POST /clinics/me/check-in` | Controle de 5 tentativas consecutivas e bloqueio `423 TOKEN_LOCKED` no servidor |
+| `updateAppointmentStatus` | `POST /appointments/{appointmentId}/transitions` | Regras puras de `appointmentStateMachine.js` espelhadas no servidor |
+| Prévia por token | POST /clinics/me/check-in/preview | CheckInPreviewRequest → CheckInPreview. Exibir candidatos sem registrar presença. |
+| Confirmação seletiva | POST /clinics/me/check-in | CheckInSelection → CheckInResult. Gravar somente itens escolhidos. Ambos compartilham o limite de 5 falhas por clínica em cada sequência e o bloqueio de 15 minutos. |
 | `manualCheckIn` | `POST /clinics/me/check-in/manual` | Exceção auditada (`checkInMethod=MANUAL`) |
-| `submitPatientAttendance` | `GET /patients/me/pending-attendance`, `POST /appointments/{id}/attendance` | Confirmação de comparecimento para itens passados em `CONFIRMADO_CLINICA` |
+| `submitPatientAttendance` | `GET /patients/me/pending-attendance`, `POST /appointments/{appointmentId}/attendance` | Confirmação de comparecimento para itens passados em `CONFIRMADO_CLINICA` |
 | `saveAppointment` (criação manual) e `deleteAppointment` | **sem endpoint** | Ações exclusivas do mock; **descontinuadas no modo `http`** (decisão registrada; `useDeleteAppointment` não terá equivalente) |
 
 ### 2.4 Códigos de erro (`Problem.code`)
@@ -163,7 +171,7 @@ Esta spec não altera componentes. Para a SPEC-11 permanecem obrigatórios:
 
 ## 4. Máquina de Estados & Regras de Interação
 - **Estado Inicial**: não se aplica (spec documental).
-- **Transições Permitidas**: as definidas na SPEC-09 §4.1 (agendamento) e §4.2 (`orderFee`); o YAML as expõe por `TransitionAction`, `POST /orders/{orderId}/fee/pay` e `POST /admin/order-fees/{orderId}/waive`. Esta spec não as altera.
+- **Transições Permitidas**: as definidas na SPEC-09 §4.1 (agendamento) e §4.2 (`orderFee`); o YAML as expõe por `TransitionAction`, `POST /orders/{orderId}/clinics/{clinicId}/fee/pay` e `POST /admin/order-fees/{orderId}/clinics/{clinicId}/waive`. Esta spec não as altera.
 - **Transições Proibidas**: as listadas na SPEC-09 §4.1.
 - **Comportamento em Erro / Exceção**: 401 limpa sessão e redireciona ao login; 409 e 422 exibem Toast em português a partir do `code`; 404 de recurso de outro dono não revela existência.
 - **Feedback Visual**: Toast; sem novos componentes.
@@ -184,7 +192,7 @@ Esta spec não altera componentes. Para a SPEC-11 permanecem obrigatórios:
 ---
 
 ## 6. Critérios de Aceite Fechados (DoD - Definition of Done)
-- [x] `docs/api/openapi.yaml` está na versão `0.3.0` com os sete ajustes da Seção 2.6.
+- [x] O marco histórico `0.3.0` de `docs/api/openapi.yaml` foi entregue com os sete ajustes da Seção 2.6.
 - [x] O YAML passa em validação OpenAPI (Spectral) sem erros.
 - [x] Nenhum campo `*Cents` permanece no YAML.
 - [x] Prism sobe com o YAML e responde com exemplos nos endpoints listados em 2.6 (item 5), verificado manualmente com `npx @stoplight/prism-cli mock docs/api/openapi.yaml`.
@@ -201,9 +209,18 @@ Esta spec não altera componentes. Para a SPEC-11 permanecem obrigatórios:
 1. *Os campos de entrada e seus tipos estão 100% claros?* **SIM** — tipos definidos no YAML e convenções na §2.1; a mudança para decimais está especificada na ADR 1 e na §2.6.
 2. *As mensagens de erro e estados vazios foram especificados?* **SIM** — `Problem.code` na §2.4 e comportamento por status na §4; textos finais em português vêm da SPEC-09 §4.6.
 3. *A fonte do mock e chaves de cache do TanStack Query foram informadas?* **SIM** — modo `mock` mantém os serviços atuais; Prism para conformidade (ADR 5); query keys existentes e as da SPEC-09 permanecem.
-4. *O escopo está livre de termos vagos?* **SIM** — itens fora de escopo listados na §5; duração do token (3600 s), formato do `orderId` e política de refresh definidos.
+4. *Escopo da revisão fechado?* **PARCIAL** — consultar pendências abaixo.
 
-**Dependências declaradas (não são lacunas de definição):** a SPEC-09 foi concluída no mock em 2026-11-18 e o YAML (`0.3.0`) reflete integralmente suas regras e as da SPEC-05; a SPEC-11 já pode adotar este contrato para a camada adaptadora HTTP.
+**Revisão 0.5.0 — 22/12/2026.** Incompatível com clientes que enviam apenas token à confirmação. Consultar primeiro com {token}. O retorno traz orderId e items com appointmentId (Appointment.id), identificação do beneficiário, data, hora e ação permitida. Enviar {token, items: [{appointmentId, action}]} com ações CHECK_IN ou REVERSE_NO_SHOW. Lista obrigatória, não vazia, sem IDs repetidos. Nunca encaminhar ID de clínica como autoridade. Resposta sem segredo, somente agendamentos alterados. Não há confirmação automática ou fallback para o fluxo antigo.
+
+Erros da seleção no Problem.code vigente — 422 VALIDATION_ERROR para payload inválido, 404 TOKEN_NOT_FOUND para token alheio, inexistente ou item fora do par, 409 TOKEN_ALREADY_USED quando não há nova chegada elegível, 409 INVALID_TRANSITION para ação incompatível, 423 TOKEN_LOCKED por clínica. Nada de gravação parcial. Consulta e confirmação usam POST para manter o segredo fora de URLs, sem cache nem registro do corpo. Fluxo manual preservado.
+
+**Revisão 0.4.0** — A quebra de rota é intencional. O caminho identifica o grupo, o JWT identifica o autor. Validar vínculo e permissão antes de pagar ou isentar. Quitar A não altera B. O contrato original 0.3.0 permanece como histórico.
+
+- Em POST /orders/validate, avaliar todo o carrinho estruturalmente válido sem gravação. Retornar 200 OrderValidationResult com valid global e items[].index, valid e errors[] (code e message). Carteirinha anterior ao exame gera INSURANCE_CARD_EXPIRED por item. Igualdade é aceita. Reservar 422 à estrutura inválida. POST /orders revalida e rejeita o lote vencido com 422 INSURANCE_CARD_EXPIRED e itemIndex. Conflitos de vaga e pendências retornam 409 na criação.
+- Na janela 91–99, somente o suporte ROLE_ADMIN pode efetivar o cancelamento sem multa via PATCH /admin/clinics/{clinicId}/subscription. Gravar CANCELLED, cancelledAt e motivo opcional. Impedir cobrança no dia 100 e novas reservas, sem alterar approvalStatus. Preservar atendimentos confirmados.
+- OrderItemRequest inclui identificação eventual e declaração por item conforme SPEC-06. Appointment devolve somente beneficiaryCpfMasked para o CPF do terceiro.
+- [A DEFINIR] Efeitos temporais do cancelamento, comprovação para menores, documentos e retenção de auditoria conforme SPEC-05, 06, 13 e 14.
 
 ---
 
