@@ -1,8 +1,10 @@
+import { attendedPerson } from '../../utils/patientOrders'
 import { useMemo, useState } from 'react'
 import { useAppointments } from '../../hooks/useAppointments'
 import { APPOINTMENT_STATUS } from '../../data/appointments'
 import { CHECK_IN_METHOD } from '../../constants/billingConstants'
 import { StatCard } from '../../components/clinic/StatCard'
+import { AppointmentLoadError } from '../../components/clinic/ClinicActionBanner'
 import { StatusBadge } from '../../components/clinic/StatusBadge'
 import { formatCurrencyBRL } from '../../utils/serviceValidation'
 import {
@@ -40,7 +42,7 @@ function getCheckInLabel(apt) {
 }
 
 function ClinicFinancePage() {
-  const { data: appointments = [], isLoading } = useAppointments()
+  const { data: appointments = [], isLoading, isError, error, refetch } = useAppointments()
 
   const availableYears = useMemo(() => {
     const years = new Set(['2026', '2025'])
@@ -173,6 +175,8 @@ function ClinicFinancePage() {
       particularRealizedValue,
     }
   }, [appointments, chartMetric, selectedMonth, selectedYear])
+
+  if (isError) return <AppointmentLoadError error={error} onRetry={refetch} />
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-12">
@@ -465,11 +469,11 @@ function ClinicFinancePage() {
                 className="flex items-center gap-4 px-5 py-3.5 transition hover:bg-slate-50"
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-emerald-700">
-                  {apt.patientName.charAt(0).toUpperCase()}
+                  {attendedPerson(apt).charAt(0).toUpperCase()}
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-slate-800">{apt.patientName}</p>
+                  <p className="truncate text-sm font-semibold text-slate-800">{attendedPerson(apt)}</p>
                   <p className="truncate text-xs text-slate-500">
                     {apt.serviceName} · {getCheckInLabel(apt)}
                   </p>

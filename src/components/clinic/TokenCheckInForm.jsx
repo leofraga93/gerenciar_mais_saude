@@ -1,131 +1,184 @@
-import { useState } from 'react'
-import { AlertTriangle, CheckCircle2, KeyRound } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { KeyRound } from 'lucide-react'
 import FormField from '../common/FormField'
 import { inputClassName } from '../../utils/formUtils'
-import { useCheckInByToken } from '../../hooks/useAppointments'
+import { formatCurrencyBRL } from '../../utils/serviceValidation'
+import { getInsuranceNames } from '../../data/insurances'
+import { CHECK_IN_METHOD } from '../../constants/billingConstants'
+import { useCheckInByToken, usePreviewCheckIn } from '../../hooks/useAppointments'
 import { getTokenCheckInAttemptState } from '../../services/appointmentService'
+
+function loadAttempts() {
+  try {
+    return getTokenCheckInAttemptState()
+  } catch (error) {
+    return { locked: true, message: error.message }
+  }
+}
+
+const primary = 'min-h-11 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 focus-visible:ring-4 focus-visible:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer'
+const checkbox = 'mt-0.5 size-5 shrink-0 accent-emerald-600'
+
+function groupCandidates(items) {
+  const groups = new Map()
+  for (const item of items) {
+    const key = JSON.stringify([item.selectedDate, item.beneficiaryType, item.beneficiaryName])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
+  }
+  return Array.from(groups.entries()).sort(([, a], [, b]) =>
+    a[0].selectedDate.localeCompare(b[0].selectedDate))
+}
+
+function VisitSelection({ preview, pending, onConfirm, onCancel }) {
+  const [selected, setSelected] = useState([])
+  const [approved, setApproved] = useState(false)
+  const items = preview.items.filter(item => selected.includes(item.appointmentId))
+  const reversing = items.some(item => item.action === 'REVERSE_NO_SHOW')
+
+  function toggle(id) {
+    setApproved(false)
+    setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])
+  }
+
+  return (
+    <div className="mt-4 space-y-4 border-t border-slate-200 pt-4 text-sm text-slate-700">
+      <p>Pedido {preview.orderId}. Marque apenas os procedimentos desta visita.</p>
+      {groupCandidates(preview.items).map(([key, rows]) => {
+        const person = rows[0]
+        return (
+          <fieldset key={key} disabled={pending} className="min-w-0 space-y-2">
+            <legend className="wrap-anywhere font-semibold text-slate-900">
+              {person.selectedDate.split('-').reverse().join('/')} · {person.beneficiaryName}
+              {person.beneficiaryType === 'SELF' ? ' (titular)' : ' (terceiro)'}
+            </legend>
+            {rows.map(item => (
+              <label key={item.appointmentId} className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3 has-checked:border-emerald-600 has-checked:bg-emerald-50">
+                <input type="checkbox" className={checkbox} checked={selected.includes(item.appointmentId)}
+                  onChange={() => toggle(item.appointmentId)} />
+                <span className="min-w-0 space-y-1 wrap-anywhere">
+                  <span className="block font-semibold text-slate-900">{item.selectedTimeSlot} · {item.examName}</span>
+                  <span className="block">{item.paymentType === 'CONVENIO'
+                    ? 'Convênio · ' + (getInsuranceNames([item.insuranceId])[0] || 'Consultar guia')
+                    : 'Particular · ' + formatCurrencyBRL(item.price)}</span>
+                  <span className="block text-xs text-slate-600">Preparo: {item.descriptionPrep || 'Sem orientação cadastrada'}</span>
+                  {item.action === 'REVERSE_NO_SHOW' && (
+                    <span className="block font-semibold text-amber-800">Reverter ausência e marcar como realizado</span>
+                  )}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )
+      })}
+      {reversing && (
+        <label className="flex items-start gap-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-900">
+          <input type="checkbox" className={checkbox} checked={approved} disabled={pending}
+            onChange={event => setApproved(event.target.checked)} />
+          Confirmo a reversão das ausências selecionadas para realizado.
+        </label>
+      )}
+      <div className="flex flex-wrap justify-end gap-3">
+        <button type="button" disabled={pending} className="cursor-pointer px-3 py-2 font-semibold" onClick={onCancel}>Cancelar</button>
+        <button type="button" className={primary} disabled={pending || !items.length || (reversing && !approved)}
+          onClick={() => onConfirm(items.map(({ appointmentId, action }) => ({ appointmentId, action })))}>
+          {pending ? 'Registrando…' : 'Confirmar seleção'}
+        </button>
+      </div>
+    </div>
+  )
+}
 
 export default function TokenCheckInForm({ onSuccessToast, onErrorToast }) {
   const [token, setToken] = useState('')
+  const [preview, setPreview] = useState(null)
   const [error, setError] = useState('')
-  const [feedback, setFeedback] = useState('')
-  const [attemptState, setAttemptState] = useState(() => getTokenCheckInAttemptState())
-  const checkInMutation = useCheckInByToken()
+  const input = useRef(null)
+  const [attemptState, setAttemptState] = useState(loadAttempts)
+  const lookup = usePreviewCheckIn()
+  const confirm = useCheckInByToken()
+  useEffect(() => {
+    if (!attemptState.lockedUntil) return
+    const remaining = Date.parse(attemptState.lockedUntil) - Date.now()
+    const timeout = setTimeout(() => setAttemptState(loadAttempts()), Math.max(0, remaining))
+    return () => clearTimeout(timeout)
+  }, [attemptState.lockedUntil])
 
-  const handleChange = (event) => {
-    const cleaned = event.target.value
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .slice(0, 6)
-    setToken(cleaned)
-    if (error) setError('')
-    if (feedback) setFeedback('')
+  function clearVisit() {
+    setToken('')
+    setPreview(null)
+    setError('')
   }
 
-  const handleSubmit = async (event) => {
+  async function consult(event) {
     event.preventDefault()
-    setError('')
-    setFeedback('')
-
-    if (token.trim().length !== 6) {
-      setError('Digite o código completo de 6 caracteres informado pelo paciente.')
+    if (!/^[2-9A-HJ-NP-Z]{6}$/.test(token)) {
+      setError('Informe um código válido de 6 caracteres.')
+      input.current?.focus()
       return
     }
-
+    setError('')
     try {
-      const result = await checkInMutation.mutateAsync(token)
-      setAttemptState(getTokenCheckInAttemptState())
-      setToken('')
-
-      const count = result.updatedItems?.length || 0
-      const message =
-        result.reversedCount > 0
-          ? `Token ${result.token} validado: ${result.reversedCount} atendimento(s) revertido(s) de ausência para realizado.`
-          : `Check-in registrado pelo token ${result.token} para ${count} item(ns). Agora você pode clicar em "Marcar realizado".`
-
-      setFeedback(message)
-      onSuccessToast?.(message)
+      setPreview(await lookup.mutateAsync({ token }))
     } catch (err) {
-      setAttemptState(getTokenCheckInAttemptState())
-      const msg = err?.message || 'Não foi possível validar o token.'
-      setError(msg)
-      onErrorToast?.(msg)
+      setToken('')
+      setError(err.message)
+    } finally {
+      lookup.reset()
+      setAttemptState(loadAttempts())
+    }
+  }
+
+  async function submit(items) {
+    try {
+      const { appointments } = await confirm.mutateAsync({ token, items })
+      const reversals = appointments.filter(item => item.checkInMethod === CHECK_IN_METHOD.MANUAL_REVERSAL).length
+      const arrivals = appointments.length - reversals
+      clearVisit()
+      const summary = `Chegadas registradas: ${arrivals}. Ausências revertidas: ${reversals}.`
+      onSuccessToast?.(arrivals ? summary + ' Use “Marcar realizado” após o atendimento.' : summary)
+    } catch (err) {
+      clearVisit()
+      setError(err.message)
+      onErrorToast?.(err.message)
+    } finally {
+      confirm.reset()
+      setAttemptState(loadAttempts())
     }
   }
 
   return (
-    <section
-      aria-labelledby="checkin-token-title"
-      className="rounded-xl border border-emerald-200 bg-white p-5 shadow-xs"
-    >
+    <section aria-labelledby="checkin-token-title" className="min-w-0 rounded-xl border border-emerald-200 bg-white p-5 shadow-xs">
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
-              <KeyRound className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <h2 id="checkin-token-title" className="text-base font-bold text-slate-900">
-              Check-in presencial por token
-            </h2>
-          </div>
-          <p className="text-xs text-slate-600">
-            Solicite o código de 6 caracteres ao paciente na recepção para liberar o botão &ldquo;Marcar realizado&rdquo; ou reverter uma falta registrada.
-          </p>
+        <div className="space-y-2">
+          <h2 id="checkin-token-title" className="flex items-center gap-2 text-base font-bold text-slate-900">
+            <KeyRound className="size-5 shrink-0 text-emerald-600" aria-hidden="true" />
+            Check-in presencial por token
+          </h2>
+          <p className="text-sm text-slate-600">Confira a pessoa e a data antes de registrar a chegada. Marque o procedimento como realizado após o atendimento.</p>
         </div>
-
-        <form onSubmit={handleSubmit} className="flex w-full flex-col gap-3 sm:flex-row sm:items-start md:w-auto">
-          <div className="w-full sm:w-52">
-            <FormField
-              label="Código do pedido"
-              htmlFor="reception-checkin-token"
-              error={error}
-            >
-              <input
-                id="reception-checkin-token"
-                name="reception-checkin-token"
-                type="text"
-                value={token}
-                onChange={handleChange}
-                maxLength={6}
-                placeholder="Ex.: GM8K4P"
-                disabled={attemptState.locked || checkInMutation.isPending}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? 'reception-checkin-token-error' : undefined}
-                className={`${inputClassName(Boolean(error))} font-mono uppercase tracking-widest`}
-              />
-            </FormField>
-          </div>
-          <button
-            type="submit"
-            disabled={attemptState.locked || checkInMutation.isPending}
-            className="sm:mt-6 shrink-0 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-          >
-            {checkInMutation.isPending ? 'Validando…' : 'Validar token'}
-          </button>
-        </form>
+        {!preview && (
+          <form onSubmit={consult} className="flex w-full shrink-0 flex-col gap-3 sm:flex-row sm:items-start md:w-auto">
+            <div className="sm:w-52">
+              <FormField label="Código do pedido" htmlFor="reception-checkin-token" error={error}>
+                <input ref={input} id="reception-checkin-token" type="password" autoComplete="off"
+                  value={token} maxLength={6} placeholder="6 caracteres"
+                  onChange={event => { setToken(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')); setError('') }}
+                  disabled={attemptState.locked || lookup.isPending}
+                  aria-invalid={Boolean(error)} aria-describedby={error ? 'reception-checkin-token-error' : undefined}
+                  className={inputClassName(Boolean(error)) + ' font-mono tracking-wide'} />
+              </FormField>
+            </div>
+            <button type="submit" disabled={attemptState.locked || lookup.isPending} className={primary + ' sm:mt-6'}>
+              {lookup.isPending ? 'Consultando…' : 'Consultar token'}
+            </button>
+          </form>
+        )}
       </div>
-
-      {attemptState.locked && (
-        <div
-          role="alert"
-          className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-          <span>
-            Validação por token bloqueada após 5 tentativas inválidas. Utilize o botão &ldquo;Registrar Chegada (Manual)&rdquo; no cartão do agendamento abaixo para desbloquear.
-          </span>
-        </div>
-      )}
-
-      {feedback && (
-        <div
-          role="status"
-          className="mt-4 flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900"
-        >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-          <span>{feedback}</span>
-        </div>
-      )}
+      {attemptState.locked && !error && <p role="alert" className="mt-3 text-sm text-amber-800">
+        {attemptState.message || 'Validação bloqueada por 15 minutos após 5 tentativas inválidas.'}
+      </p>}
+      {preview && <VisitSelection preview={preview} pending={confirm.isPending} onConfirm={submit} onCancel={clearVisit} />}
     </section>
   )
 }

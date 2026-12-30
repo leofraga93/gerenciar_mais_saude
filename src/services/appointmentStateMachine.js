@@ -121,6 +121,13 @@ export function getAvailableActions(status, role = 'CLINIC', context = {}) {
   return actions
 }
 
+export function receptionAction(item) {
+  const actions = getAvailableActions(item.status, 'CLINIC', item)
+  if (actions.includes('checkin_manual')) return 'CHECK_IN'
+  if (actions.includes('reverse_token')) return 'REVERSE_NO_SHOW'
+  return null
+}
+
 export function isPastAppointmentDate(appointment, referenceDate = new Date()) {
   const dateStr = appointment?.selectedDate || appointment?.date
   const timeStr = appointment?.selectedTimeSlot || appointment?.time || '23:59'

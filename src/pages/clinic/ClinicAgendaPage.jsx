@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'react'
+import FormField from '../../components/common/FormField'
+import { inputClassName } from '../../utils/formUtils'
+import { useMemo, useRef, useState } from 'react'
 import {
   APPOINTMENT_STATUS,
   APPOINTMENT_STATUS_CONFIG,
@@ -12,6 +14,7 @@ import {
 } from '../../hooks/useAppointments'
 import { StatusBadge } from '../../components/clinic/StatusBadge'
 import TokenCheckInForm from '../../components/clinic/TokenCheckInForm'
+import { getRegisteredClinic } from '../../services/clinicService'
 import Toast from '../../components/common/Toast'
 import {
   IconCalendar,
@@ -41,6 +44,24 @@ function getCheckInLabel(appointment) {
 }
 
 function AppointmentCard({ appointment, onAction, onManualCheckIn, isUpdating }) {
+  const [reasonAction, setReasonAction] = useState(null)
+  const [reason, setReason] = useState('')
+  const manual = reasonAction === 'checkin_manual'
+  const person = appointment.beneficiaryType === 'THIRD_PARTY'
+    ? appointment.beneficiaryName || 'Beneficiário não identificado'
+    : appointment.patientName
+  function askReason(action) {
+    setTouched(false)
+    setReason('')
+    setReasonAction(action)
+  }
+  const [touched, setTouched] = useState(false)
+  const reasonInput = useRef(null)
+  const reasonId = `appointment-reason-${appointment.id}`
+  const invalidReason = reason.trim().length < (manual ? 5 : 1)
+  const reasonError = touched && invalidReason
+    ? (manual ? 'Informe um motivo de 5 a 300 caracteres.' : 'Informe o motivo do cancelamento.')
+    : ''
   const [expanded, setExpanded] = useState(false)
   const actions = getAvailableActions(appointment.status, 'CLINIC', {
     checkedInAt: appointment.checkedInAt,
@@ -52,13 +73,16 @@ function AppointmentCard({ appointment, onAction, onManualCheckIn, isUpdating })
     <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:shadow-md">
       <div className="flex items-start gap-3 p-4">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-sm font-bold text-slate-600">
-          {appointment.patientName.charAt(0).toUpperCase()}
+          {person.charAt(0).toUpperCase()}
         </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <p className="text-sm font-semibold text-slate-900">{appointment.patientName}</p>
+              <p className="text-sm font-semibold text-slate-900">{person}</p>
+              {appointment.beneficiaryType === 'THIRD_PARTY' && (
+                <p className="text-xs text-slate-600">Titular: {appointment.patientName}</p>
+              )}
               <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
                 <IconPhone className="h-3 w-3" />
                 {appointment.patientPhone}
@@ -127,12 +151,6 @@ function AppointmentCard({ appointment, onAction, onManualCheckIn, isUpdating })
             <span className="font-semibold text-slate-700">Modalidade: </span>
             {appointment.paymentMethod || appointment.insurance}
           </div>
-          {appointment.checkInToken && (
-            <div>
-              <span className="font-semibold text-slate-700">Token do pedido: </span>
-              <span className="font-mono font-bold text-slate-800">{appointment.checkInToken}</span>
-            </div>
-          )}
         </div>
       )}
 
@@ -145,7 +163,7 @@ function AppointmentCard({ appointment, onAction, onManualCheckIn, isUpdating })
           {expanded ? 'Ocultar detalhes' : 'Ver detalhes'}
         </button>
 
-        <div className="flex flex-wrap gap-2">
+        <div className={actions.includes(reasonAction) ? 'hidden' : 'flex flex-wrap gap-2'}>
           {actions.includes('confirm') && (
             <button
               type="button"
@@ -162,7 +180,7 @@ function AppointmentCard({ appointment, onAction, onManualCheckIn, isUpdating })
             <button
               type="button"
               disabled={isUpdating}
-              onClick={() => onManualCheckIn(appointment.id)}
+              onClick={() => askReason('checkin_manual')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 transition hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
             >
               Registrar chegada (Manual)
@@ -207,15 +225,58 @@ function AppointmentCard({ appointment, onAction, onManualCheckIn, isUpdating })
             <button
               type="button"
               disabled={isUpdating}
-              onClick={() => onAction(appointment.id, APPOINTMENT_STATUS.CANCELADO)}
+              onClick={() => askReason('cancel')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-50 cursor-pointer"
             >
               <IconClose className="h-3.5 w-3.5" />
-              Recusar
+              {appointment.status === APPOINTMENT_STATUS.SOLICITADO ? 'Recusar' : 'Cancelar agendamento'}
             </button>
           )}
         </div>
       </div>
+
+      {actions.includes(reasonAction) && (
+        <div className="space-y-3 border-t border-slate-100 px-4 py-3">
+          <FormField label={manual ? 'Motivo da chegada manual' : 'Motivo do cancelamento'} htmlFor={reasonId} required error={reasonError}>
+            <input
+              ref={reasonInput}
+              id={reasonId}
+              autoFocus
+              required
+              maxLength={300}
+              className={inputClassName(Boolean(reasonError))}
+              value={reason}
+              disabled={isUpdating}
+              aria-invalid={Boolean(reasonError)}
+              aria-describedby={reasonError ? `${reasonId}-error` : undefined}
+              onBlur={event => {
+                if (!event.relatedTarget?.hasAttribute('data-reason-action')) setTouched(true)
+              }}
+              onChange={event => setReason(event.target.value)}
+            />
+          </FormField>
+          <div className="flex flex-wrap justify-end gap-3">
+            <button type="button" data-reason-action disabled={isUpdating} onClick={() => setReasonAction(null)}
+              className="cursor-pointer text-sm font-medium text-slate-600">
+              Voltar
+            </button>
+            <button type="button" data-reason-action disabled={isUpdating}
+              className={`cursor-pointer rounded-lg px-3 py-2 text-sm font-semibold text-white disabled:opacity-50 ${manual ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'}`}
+              onClick={() => {
+                if (invalidReason) {
+                  setTouched(true)
+                  reasonInput.current?.focus()
+                  return
+                }
+                if (manual) onManualCheckIn(appointment.id, reason)
+                else onAction(appointment.id, APPOINTMENT_STATUS.CANCELADO, { reason })
+              }}
+            >
+              {manual ? 'Confirmar chegada manual' : 'Confirmar cancelamento'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -226,7 +287,7 @@ const STATUS_FILTER_OPTIONS = [
 ]
 
 export default function ClinicAgendaPage() {
-  const { data: appointments = [], isLoading, isError } = useAppointments()
+  const { data: appointments = [], isLoading, isError, error } = useAppointments()
   const updateStatus = useUpdateAppointmentStatus()
   const manualCheckInMutation = useManualCheckIn()
 
@@ -246,11 +307,11 @@ export default function ClinicAgendaPage() {
     }
   }
 
-  const handleManualCheckIn = async (appointmentId) => {
+  const handleManualCheckIn = async (appointmentId, reason) => {
     try {
       await manualCheckInMutation.mutateAsync({
         appointmentId,
-        reason: 'Paciente identificado presencialmente na recepção',
+        reason,
       })
       showToast('Chegada manual registrada. Clique em "Marcar realizado" após o exame.')
     } catch (error) {
@@ -291,10 +352,11 @@ export default function ClinicAgendaPage() {
         </p>
       </div>
 
-      <TokenCheckInForm
+      {!isLoading && !isError && <TokenCheckInForm
+        key={getRegisteredClinic()?.id}
         onSuccessToast={(msg) => showToast(msg, 'success')}
         onErrorToast={(msg) => showToast(msg, 'error')}
-      />
+      />}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
@@ -392,7 +454,7 @@ export default function ClinicAgendaPage() {
       )}
       {isError && (
         <p className="py-10 text-center text-sm text-red-600">
-          Não foi possível carregar os agendamentos.
+          {error?.message || 'Não foi possível carregar os agendamentos.'}
         </p>
       )}
 

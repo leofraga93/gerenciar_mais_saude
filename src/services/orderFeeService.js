@@ -1,247 +1,77 @@
-import { ORDER_FEE_STATUS, PLATFORM_FEE_BRL } from '../constants/billingConstants'
-import { APPOINTMENT_STATUS } from './appointmentStateMachine'
+import { ADMIN_SESSION_STORAGE_KEY } from '../constants/adminAccess'
+import { ORDER_FEE_STATUS } from '../constants/billingConstants'
+import { readOrders, saveOrders, sameGroup } from './orderStore'
+import { getRegisteredPatient, requirePatientId } from './patientService'
+import { shouldPromptPatientAttendance } from './appointmentStateMachine'
 
-const ORDER_FEES_STORAGE_KEY = 'gerenciar_saude_order_fees_v1'
-const MOCK_DELAY_MS = 180
-
-export const DEFAULT_ORDER_FEES = [
-  {
-    orderId: 'ORD-2026-000101',
-    patientId: 'pat-default',
-    amount: PLATFORM_FEE_BRL,
-    status: ORDER_FEE_STATUS.AGUARDANDO_CONFIRMACAO,
-    paymentMethod: null,
-    pixTxId: null,
-    createdAt: '2026-11-16T14:30:00.000Z',
-    paidAt: null,
-    updatedAt: '2026-11-16T14:30:00.000Z',
-  },
-  {
-    orderId: 'ORD-2026-000102',
-    patientId: 'pat-default',
-    amount: PLATFORM_FEE_BRL,
-    status: ORDER_FEE_STATUS.PENDENTE_PAGAMENTO,
-    paymentMethod: null,
-    pixTxId: null,
-    createdAt: '2026-11-17T11:00:00.000Z',
-    paidAt: null,
-    updatedAt: '2026-11-17T11:30:00.000Z',
-  },
-  {
-    orderId: 'ORD-2026-000103',
-    patientId: 'pat-default',
-    amount: PLATFORM_FEE_BRL,
-    status: ORDER_FEE_STATUS.PAGA,
-    paymentMethod: 'PIX',
-    pixTxId: 'PIX-GMS-20261110-00103',
-    createdAt: '2026-11-08T09:15:00.000Z',
-    paidAt: '2026-11-08T10:02:00.000Z',
-    updatedAt: '2026-11-08T10:02:00.000Z',
-  },
-  {
-    orderId: 'ORD-2026-000104',
-    patientId: 'pat-default',
-    amount: PLATFORM_FEE_BRL,
-    status: ORDER_FEE_STATUS.PAGA,
-    paymentMethod: 'PIX',
-    pixTxId: 'PIX-GMS-20261014-00104',
-    createdAt: '2026-10-12T16:45:00.000Z',
-    paidAt: '2026-10-12T17:10:00.000Z',
-    updatedAt: '2026-10-12T17:10:00.000Z',
-  },
-  {
-    orderId: 'ORD-2026-000105',
-    patientId: 'pat-default',
-    amount: PLATFORM_FEE_BRL,
-    status: ORDER_FEE_STATUS.ISENTA,
-    paymentMethod: null,
-    pixTxId: null,
-    createdAt: '2026-09-18T08:00:00.000Z',
-    paidAt: null,
-    updatedAt: '2026-09-18T09:00:00.000Z',
-  },
-]
-
-function readOrderFees() {
-  try {
-    const raw = localStorage.getItem(ORDER_FEES_STORAGE_KEY)
-    if (raw === null) {
-      localStorage.setItem(ORDER_FEES_STORAGE_KEY, JSON.stringify(DEFAULT_ORDER_FEES))
-      return [...DEFAULT_ORDER_FEES]
-    }
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : [...DEFAULT_ORDER_FEES]
-  } catch {
-    return [...DEFAULT_ORDER_FEES]
-  }
-}
-
-function writeOrderFees(list) {
-  try {
-    localStorage.setItem(ORDER_FEES_STORAGE_KEY, JSON.stringify(list))
-  } catch (error) {
-    console.error('Erro ao salvar taxas no localStorage:', error)
+function requireAdmin() {
+  if (sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY) !== 'true') {
+    throw Object.assign(new Error('Acesso restrito à administração.'), { code: 'FORBIDDEN_ROLE' })
   }
 }
 
 export function getOrderFeesSync() {
-  return readOrderFees()
+  requireAdmin()
+  return readOrders().orderFees
 }
 
 export function getOrderFeesForPatientSync(patientId) {
-  if (!patientId) return []
-  return readOrderFees().filter((fee) => fee.patientId === patientId)
+  requirePatientId(patientId)
+  return readOrders().orderFees.filter(fee => fee.patientId === patientId)
 }
 
 export function getPendingOrderFeesSync(patientId) {
-  if (!patientId) return []
-  return readOrderFees().filter(
-    (fee) => fee.patientId === patientId && fee.status === ORDER_FEE_STATUS.PENDENTE_PAGAMENTO,
-  )
+  return getOrderFeesForPatientSync(patientId).filter(fee => fee.status === ORDER_FEE_STATUS.PENDENTE_PAGAMENTO)
 }
 
-export function getOrderFeeByOrderIdSync(orderId) {
-  if (!orderId) return null
-  return readOrderFees().find((fee) => fee.orderId === orderId) || null
+export async function getOrderFeesForPatient(patientId) {
+  return getOrderFeesForPatientSync(patientId)
 }
 
-export function ensureOrderFeeCreated(orderId, patientId) {
-  const list = readOrderFees()
-  const existing = list.find((fee) => fee.orderId === orderId)
-  if (existing) return existing
-
-  const now = new Date().toISOString()
-  const newFee = {
-    orderId,
-    patientId,
-    amount: PLATFORM_FEE_BRL,
-    status: ORDER_FEE_STATUS.AGUARDANDO_CONFIRMACAO,
-    paymentMethod: null,
-    pixTxId: null,
-    createdAt: now,
-    paidAt: null,
-    updatedAt: now,
+function updateFee(state, fee, changes) {
+  if (!fee) throw new Error('Taxa da clínica não encontrada.')
+  if (changes.status === ORDER_FEE_STATUS.PAGA && fee.status === ORDER_FEE_STATUS.PAGA) return fee
+  if (fee.status !== ORDER_FEE_STATUS.PENDENTE_PAGAMENTO) {
+    throw new Error('Esta taxa não está disponível para alteração neste momento.')
   }
-  writeOrderFees([newFee, ...list])
-  return newFee
+  Object.assign(fee, changes, { updatedAt: new Date().toISOString() })
+  saveOrders(state)
+  return fee
 }
 
-export function activateOrderFeeOnConfirm(orderId, patientId) {
-  if (!orderId) return null
-  const list = readOrderFees()
-  const now = new Date().toISOString()
-  const existing = list.find((fee) => fee.orderId === orderId)
-
-  if (!existing) {
-    const newFee = {
-      orderId,
-      patientId: patientId || 'pat-default',
-      amount: PLATFORM_FEE_BRL,
-      status: ORDER_FEE_STATUS.PENDENTE_PAGAMENTO,
-      paymentMethod: null,
-      pixTxId: null,
-      createdAt: now,
-      paidAt: null,
-      updatedAt: now,
-    }
-    writeOrderFees([newFee, ...list])
-    return newFee
+export async function payOrderFeeWithBalance({ orderId, clinicId }) {
+  const patient = await getRegisteredPatient()
+  if (!patient?.id || sessionStorage.getItem('gms_patient_authenticated') !== 'true') {
+    throw new Error('Acesse sua conta de paciente para pagar a taxa.')
   }
-
-  if (existing.status !== ORDER_FEE_STATUS.AGUARDANDO_CONFIRMACAO) {
-    return existing
-  }
-
-  const updated = {
-    ...existing,
-    status: ORDER_FEE_STATUS.PENDENTE_PAGAMENTO,
-    updatedAt: now,
-  }
-  writeOrderFees(list.map((fee) => (fee.orderId === orderId ? updated : fee)))
-  return updated
-}
-
-export function exemptOrderFeeIfAllCancelled(orderId, appointmentsInOrder = []) {
-  if (!orderId || appointmentsInOrder.length === 0) return null
-  const allCancelled = appointmentsInOrder.every(
-    (item) => item.status === APPOINTMENT_STATUS.CANCELADO,
-  )
-  if (!allCancelled) return null
-
-  const list = readOrderFees()
-  const existing = list.find((fee) => fee.orderId === orderId)
-  if (!existing || existing.status !== ORDER_FEE_STATUS.AGUARDANDO_CONFIRMACAO) {
-    return existing || null
-  }
-
-  const updated = {
-    ...existing,
-    status: ORDER_FEE_STATUS.ISENTA,
-    updatedAt: new Date().toISOString(),
-  }
-  writeOrderFees(list.map((fee) => (fee.orderId === orderId ? updated : fee)))
-  return updated
-}
-
-export function getOrderFeesForPatient(patientId) {
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      resolve(getOrderFeesForPatientSync(patientId))
-    }, MOCK_DELAY_MS)
+  const state = readOrders()
+  const group = { orderId, clinicId }
+  const target = state.orderFees.find(item => sameGroup(item, group))
+  if (!target || target.patientId !== patient.id) throw new Error('Taxa da clínica não encontrada.')
+  const fee = updateFee(state, target, {
+    status: ORDER_FEE_STATUS.PAGA,
+    paymentMethod: 'PIX',
+    pixTxId: `PIX-GMS-${orderId}-${clinicId}`,
+    paidAt: new Date().toISOString(),
   })
+  const remaining = state.orderFees.filter(item =>
+    item.patientId === patient.id && item.status === ORDER_FEE_STATUS.PENDENTE_PAGAMENTO).length
+  const attendancePending = state.appointments.some(item =>
+    item.patientId === patient.id && shouldPromptPatientAttendance(item))
+  return { fee, remaining, attendancePending }
 }
 
-export function payOrderFee(orderId) {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      const list = readOrderFees()
-      const existing = list.find((fee) => fee.orderId === orderId)
-      if (!existing) {
-        reject(new Error('Taxa do pedido não encontrada.'))
-        return
-      }
-      if (existing.status === ORDER_FEE_STATUS.PAGA) {
-        resolve(existing)
-        return
-      }
-      if (existing.status !== ORDER_FEE_STATUS.PENDENTE_PAGAMENTO) {
-        reject(new Error('Esta taxa não está disponível para pagamento neste momento.'))
-        return
-      }
-
-      const now = new Date().toISOString()
-      const updated = {
-        ...existing,
-        status: ORDER_FEE_STATUS.PAGA,
-        paymentMethod: 'PIX',
-        pixTxId: `PIX-GMS-${Date.now().toString(36).toUpperCase()}`,
-        paidAt: now,
-        updatedAt: now,
-      }
-      writeOrderFees(list.map((fee) => (fee.orderId === orderId ? updated : fee)))
-      resolve(updated)
-    }, MOCK_DELAY_MS)
-  })
+export async function payOrderFee(group) {
+  return (await payOrderFeeWithBalance(group)).fee
 }
 
-export function waiveOrderFee(orderId, reason = 'Isenção administrativa') {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      const list = readOrderFees()
-      const existing = list.find((fee) => fee.orderId === orderId)
-      if (!existing) {
-        reject(new Error('Taxa do pedido não encontrada.'))
-        return
-      }
-      const now = new Date().toISOString()
-      const updated = {
-        ...existing,
-        status: ORDER_FEE_STATUS.ISENTA,
-        waiveReason: reason,
-        updatedAt: now,
-      }
-      writeOrderFees(list.map((fee) => (fee.orderId === orderId ? updated : fee)))
-      resolve(updated)
-    }, MOCK_DELAY_MS)
-  })
+export async function waiveOrderFee(group, reason) {
+  requireAdmin()
+  const waivedReason = typeof reason === 'string' ? reason.trim() : ''
+  if (!waivedReason || waivedReason.length < 5 || waivedReason.length > 300) {
+    throw Object.assign(new Error('Informe um motivo de 5 a 300 caracteres.'), { code: 'VALIDATION_ERROR' })
+  }
+  const state = readOrders()
+  const fee = state.orderFees.find(item => sameGroup(item, group))
+  return updateFee(state, fee, { status: ORDER_FEE_STATUS.ISENTA, waivedReason })
 }

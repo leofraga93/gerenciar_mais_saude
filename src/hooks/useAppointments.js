@@ -1,6 +1,8 @@
+import { getRegisteredClinic } from '../services/clinicService'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   checkInByToken,
+  previewCheckIn,
   deleteAppointment,
   getAppointments,
   manualCheckIn,
@@ -20,9 +22,12 @@ function invalidateAllAppointmentRelatedQueries(queryClient) {
 
 /** Leitura dos agendamentos mock. */
 export function useAppointments() {
+  const clinicId = getRegisteredClinic()?.id
   return useQuery({
-    queryKey: APPOINTMENTS_QUERY_KEY,
-    queryFn: getAppointments,
+    queryKey: [...APPOINTMENTS_QUERY_KEY, clinicId],
+    queryFn: () => getAppointments(clinicId),
+    enabled: Boolean(clinicId),
+    retry: false,
   })
 }
 
@@ -43,11 +48,16 @@ export function useUpdateAppointmentStatus() {
   })
 }
 
-/** Etapa 1 na recepção: check-in presencial por token de 6 caracteres (ou reversão). */
+export function usePreviewCheckIn() {
+  return useMutation({ mutationFn: previewCheckIn, gcTime: 0, retry: false })
+}
+
 export function useCheckInByToken() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (token) => checkInByToken(token),
+    mutationFn: checkInByToken,
+    gcTime: 0,
+    retry: false,
     onSuccess: () => invalidateAllAppointmentRelatedQueries(queryClient),
   })
 }

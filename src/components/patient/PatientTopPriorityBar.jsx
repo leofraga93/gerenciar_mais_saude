@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { AlertCircle, Check, ClipboardCopy, CreditCard, KeyRound } from 'lucide-react'
+import PatientTokenButton from './PatientTokenButton'
+import { attendedPerson } from '../../utils/patientOrders'
+import { AlertCircle, CreditCard, KeyRound } from 'lucide-react'
 import { APPOINTMENT_STATUS } from '../../data/appointments'
-import { ORDER_FEE_STATUS, PLATFORM_FEE_BRL } from '../../constants/billingConstants'
+import { ORDER_FEE_STATUS } from '../../constants/billingConstants'
 import { shouldPromptPatientAttendance } from '../../services/appointmentStateMachine'
 import { formatCurrencyBRL } from '../../utils/serviceValidation'
 
@@ -12,33 +13,14 @@ function formatDate(dateStr) {
 }
 
 export default function PatientTopPriorityBar({
+  orders = [],
   appointments = [],
   orderFees = [],
   onPayOrderFee,
   payingOrderId = '',
   onDeclareAttendance,
 }) {
-  const [copiedToken, setCopiedToken] = useState('')
-
-  // Agrupamento de tokens ativos por pedido (apenas itens CONFIRMADO_CLINICA com token gerado)
-  const activeTokens = Object.values(
-    appointments
-      .filter(
-        (apt) => apt.status === APPOINTMENT_STATUS.CONFIRMADO_CLINICA && Boolean(apt.checkInToken),
-      )
-      .reduce((acc, apt) => {
-        const orderKey = apt.orderId || apt.id
-        if (!acc[orderKey]) {
-          acc[orderKey] = {
-            orderId: orderKey,
-            token: apt.checkInToken,
-            items: [],
-          }
-        }
-        acc[orderKey].items.push(apt)
-        return acc
-      }, {}),
-  )
+  const activeTokens = orders.flatMap(order => order.clinics.filter(group => group.token))
 
   const pendingFees = orderFees.filter(
     (fee) => fee.status === ORDER_FEE_STATUS.PENDENTE_PAGAMENTO,
@@ -54,74 +36,36 @@ export default function PatientTopPriorityBar({
     return null
   }
 
-  const handleCopyToken = (token) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(token).then(() => {
-        setCopiedToken(token)
-        window.setTimeout(() => setCopiedToken(''), 2200)
-      })
-    }
-  }
-
   return (
     <section aria-label="Ações prioritárias do paciente" className="space-y-4">
       {activeTokens.length > 0 && (
-        <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
-          <div className="flex items-start gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
-              <KeyRound className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1 space-y-3">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Token de atendimento presencial ativo
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  Apresente este código de 6 caracteres na recepção da clínica no dia do exame para confirmar sua chegada.
-                </p>
-              </div>
-
-              <div className="grid gap-3 md:grid-cols-2">
-                {activeTokens.map((entry) => {
-                  const first = entry.items[0]
-                  const isCopied = copiedToken === entry.token
-                  return (
-                    <div
-                      key={entry.orderId}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-emerald-900">
-                          Pedido {entry.orderId}
-                        </p>
-                        <p className="mt-0.5 truncate text-xs text-slate-700">
-                          {first?.examName || first?.serviceName}
-                          {entry.items.length > 1 ? ` (+${entry.items.length - 1})` : ''}
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                          {formatDate(first?.selectedDate || first?.date)} às{' '}
-                          {first?.selectedTimeSlot || first?.time}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleCopyToken(entry.token)}
-                        title="Copiar token"
-                        className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-emerald-300 bg-white px-3 py-2 font-mono text-base font-bold tracking-widest text-emerald-800 shadow-2xs transition hover:bg-emerald-50 cursor-pointer tabular-nums"
-                      >
-                        <span>{entry.token}</span>
-                        {isCopied ? (
-                          <Check className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                        ) : (
-                          <ClipboardCopy className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                        )}
-                      </button>
+        <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs sm:p-5">
+          <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+            <KeyRound className="h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
+            {activeTokens.length === 1 ? 'Token de atendimento' : 'Tokens de atendimento'}
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Apresente o código na recepção da clínica indicada. Use o mesmo código nas demais visitas a essa clínica para este pedido.
+          </p>
+          <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {activeTokens.map(group => (
+              <div key={group.key} className="flex min-w-0 flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 wrap-anywhere">
+                  <p className="text-sm font-semibold text-slate-900">{group.clinicName}</p>
+                  <p className="text-xs font-semibold text-emerald-900">Pedido {group.orderId}</p>
+                  {group.candidates.map(item => (
+                    <div key={item.id} className="mt-2 text-xs leading-relaxed text-slate-700">
+                      <p>{item.examName} · {attendedPerson(item)}</p>
+                      <p>{formatDate(item.selectedDate)} às {item.selectedTimeSlot}</p>
+                      {item.status === APPOINTMENT_STATUS.NAO_COMPARECEU && (
+                        <p className="font-medium text-slate-800">Ausência registrada. Se compareceu, apresente o código na recepção para revisão.</p>
+                      )}
                     </div>
-                  )
-                })}
+                  ))}
+                </div>
+                <PatientTokenButton group={group} />
               </div>
-            </div>
+            ))}
           </div>
         </div>
       )}
@@ -131,70 +75,64 @@ export default function PatientTopPriorityBar({
           role="alert"
           className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 shadow-xs"
         >
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
-                <CreditCard className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Taxa única de agendamento pendente ({formatCurrencyBRL(PLATFORM_FEE_BRL)} por pedido)
-                </h2>
-                <p className="mt-0.5 text-xs leading-relaxed text-slate-700">
-                  Você pode quitar a taxa agora via PIX ou comparecer presencialmente com seu token. Enquanto houver taxa pendente de um pedido confirmado, novos pedidos no site ficam bloqueados até a quitação.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2 sm:shrink-0">
-              {pendingFees.map((fee) => {
-                const isPaying = payingOrderId === fee.orderId
-                return (
-                  <button
-                    key={fee.orderId}
-                    type="button"
-                    disabled={Boolean(payingOrderId)}
-                    onClick={() => onPayOrderFee(fee.orderId)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer tabular-nums"
-                  >
-                    <CreditCard className="h-4 w-4" aria-hidden="true" />
-                    {isPaying
-                      ? 'Confirmando PIX…'
-                      : `Pagar ${formatCurrencyBRL(fee.amount)} (${fee.orderId})`}
-                  </button>
-                )
-              })}
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {pendingFees.length === 1 ? '1 taxa pendente' : `${pendingFees.length} taxas pendentes`}
+                {' · '}{formatCurrencyBRL(pendingFees.reduce((sum, fee) => sum + fee.feeAmount, 0))}
+              </h2>
+              <p className="mt-1 text-sm leading-relaxed text-slate-700">
+                Pague por PIX, uma taxa por clínica em cada pedido. Você pode apresentar o token na clínica mesmo antes de pagar. Enquanto houver taxas pendentes, novos pedidos ficam bloqueados.
+              </p>
             </div>
           </div>
+          <ul className="mt-4 divide-y divide-amber-200 border-t border-amber-200">
+            {pendingFees.map((fee) => {
+              const key = `${fee.orderId}:${fee.clinicId}`
+              const label = payingOrderId === key ? 'Confirmando PIX…' : `Pagar ${formatCurrencyBRL(fee.feeAmount)}`
+              return (
+                <li key={key} className="flex flex-col gap-2 py-3 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <div className="min-w-0 wrap-anywhere">
+                    <div className="text-sm font-semibold text-slate-900">{fee.clinicName}</div>
+                    <div className="mt-0.5 text-xs text-slate-600">Pedido {fee.orderId}</div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`${label} — ${fee.clinicName}, pedido ${fee.orderId}`}
+                    disabled={Boolean(payingOrderId)}
+                    onClick={() => onPayOrderFee(fee)}
+                    className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white tabular-nums shadow-sm transition hover:bg-emerald-700 focus-visible:ring-4 focus-visible:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CreditCard className="h-4 w-4" aria-hidden="true" />
+                    {label}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
         </div>
       )}
 
       {pendingAttendanceItems.length > 0 && (
         <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-5 shadow-xs">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
-                <AlertCircle className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Confirme seu comparecimento em agendamento anterior
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-700">
-                  O exame <strong>{pendingAttendanceItems[0].examName || pendingAttendanceItems[0].serviceName}</strong> em{' '}
-                  {formatDate(pendingAttendanceItems[0].selectedDate || pendingAttendanceItems[0].date)} já passou da data prevista. Informe se compareceu para liberar novos pedidos.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onDeclareAttendance(pendingAttendanceItems[0])}
-              className="shrink-0 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-blue-700 cursor-pointer"
-            >
-              Confirmar comparecimento
-            </button>
-          </div>
+          <h2 className="text-base font-bold text-slate-900">Confirme o comparecimento</h2>
+          <ul className="mt-2 divide-y divide-blue-200">
+            {pendingAttendanceItems.map(item => (
+              <li key={item.id} className="flex flex-col gap-3 py-3 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 text-xs leading-relaxed text-slate-700 wrap-anywhere">
+                  <p className="text-sm font-semibold text-slate-900">{item.examName} · {attendedPerson(item)}</p>
+                  <p>{item.clinicName} · Pedido {item.orderId}</p>
+                  <p>{formatDate(item.selectedDate)} às {item.selectedTimeSlot}</p>
+                </div>
+                <button type="button" onClick={() => onDeclareAttendance(item)}
+                  aria-label={`Confirmar comparecimento de ${attendedPerson(item)} — ${item.examName}, ${item.clinicName}, pedido ${item.orderId}`}
+                  className="min-h-11 shrink-0 cursor-pointer rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-200">
+                  Confirmar comparecimento
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>

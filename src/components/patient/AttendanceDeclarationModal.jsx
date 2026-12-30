@@ -1,5 +1,6 @@
 import { CheckCircle2, X, XCircle } from 'lucide-react'
 import { PATIENT_ATTENDANCE } from '../../constants/billingConstants'
+import { attendedPerson } from '../../utils/patientOrders'
 
 function formatDate(dateStr) {
   if (!dateStr) return '—'
@@ -31,7 +32,7 @@ export default function AttendanceDeclarationModal({
         <header className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
             <h2 id="attendance-modal-title" className="text-lg font-bold text-slate-900">
-              Você realizou este atendimento?
+              O atendimento foi realizado?
             </h2>
             <p className="mt-1 text-xs text-slate-600">
               Sua confirmação nos ajuda a manter o histórico atualizado.
@@ -48,7 +49,8 @@ export default function AttendanceDeclarationModal({
           </button>
         </header>
 
-        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm wrap-anywhere">
+          <p className="mb-1 text-slate-700">{attendedPerson(appointment)} · Pedido {appointment.orderId}</p>
           <p className="font-semibold text-slate-900">
             {appointment.examName || appointment.serviceName}
           </p>
@@ -67,7 +69,7 @@ export default function AttendanceDeclarationModal({
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
           >
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-            Sim, compareci
+            {appointment.beneficiaryType === 'THIRD_PARTY' ? 'Sim, compareceu' : 'Sim, compareci'}
           </button>
           <button
             type="button"
@@ -76,7 +78,7 @@ export default function AttendanceDeclarationModal({
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
             <XCircle className="h-4 w-4 text-slate-500" aria-hidden="true" />
-            Não compareci
+            {appointment.beneficiaryType === 'THIRD_PARTY' ? 'Não compareceu' : 'Não compareci'}
           </button>
         </div>
       </section>

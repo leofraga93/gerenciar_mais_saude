@@ -22,7 +22,7 @@ export const ORDER_FEE_STATUS_CONFIG = Object.freeze({
     label: 'Taxa aguardando confirmação',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
     dotClass: 'bg-slate-500',
-    description: 'A taxa única de R$ 5,00 será liberada após a primeira clínica confirmar o pedido.',
+    description: 'A taxa de R$ 5,00 desta clínica fica pendente quando ela confirma o primeiro procedimento do pedido.',
   },
   [ORDER_FEE_STATUS.PENDENTE_PAGAMENTO]: {
     id: ORDER_FEE_STATUS.PENDENTE_PAGAMENTO,
@@ -77,5 +77,11 @@ export function generateCheckInToken(existingTokens = []) {
     if (!used.has(token)) return token
   }
 
-  return `${Date.now().toString(36).toUpperCase()}GM9K`.slice(0, 6)
+  // Mesmo após colisões repetidas, aceitar apenas códigos inéditos do alfabeto oficial.
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const bytes = crypto.getRandomValues(new Uint8Array(6))
+    const token = Array.from(bytes, byte => TOKEN_ALPHABET[byte % TOKEN_ALPHABET.length]).join('')
+    if (!used.has(token)) return token
+  }
+  throw new Error('Não foi possível gerar um token único. Tente confirmar novamente.')
 }

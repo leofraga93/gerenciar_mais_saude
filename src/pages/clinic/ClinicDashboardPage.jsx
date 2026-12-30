@@ -1,3 +1,4 @@
+import { attendedPerson } from '../../utils/patientOrders'
 import { useMemo } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import {
@@ -6,7 +7,7 @@ import {
   getRegisteredClinic,
 } from '../../services/clinicService'
 import { CLINIC_MONTHLY_PLAN_BRL, CLINIC_SUBSCRIPTION_STATUS } from '../../constants/billingConstants'
-import ClinicActionBanner from '../../components/clinic/ClinicActionBanner'
+import ClinicActionBanner, { AppointmentLoadError } from '../../components/clinic/ClinicActionBanner'
 import { StatCard } from '../../components/clinic/StatCard'
 import { StatusBadge } from '../../components/clinic/StatusBadge'
 import { useAppointments } from '../../hooks/useAppointments'
@@ -85,7 +86,7 @@ function ClinicDashboardPage() {
     return null
   })()
 
-  const { data: appointments = [], isLoading } = useAppointments()
+  const { data: appointments = [], isLoading, isError, error, refetch } = useAppointments()
   const today = new Date().toISOString().split('T')[0]
 
   const metrics = useMemo(() => {
@@ -139,7 +140,9 @@ function ClinicDashboardPage() {
         </p>
       </div>
 
-      {isLoading ? (
+      {isError ? (
+        <AppointmentLoadError error={error} onRetry={refetch} />
+      ) : isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[...Array(4)].map((_, i) => (
             <div key={i} className="h-24 animate-pulse rounded-xl bg-slate-100" />
@@ -178,7 +181,7 @@ function ClinicDashboardPage() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      {!isError && <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <h2 className="text-sm font-semibold text-slate-800">Agendamentos Recentes</h2>
           <Link
@@ -207,11 +210,11 @@ function ClinicDashboardPage() {
                 className="flex items-center gap-4 px-5 py-3.5 transition hover:bg-slate-50"
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600">
-                  {apt.patientName.charAt(0).toUpperCase()}
+                  {attendedPerson(apt).charAt(0).toUpperCase()}
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-slate-800">{apt.patientName}</p>
+                  <p className="truncate text-sm font-semibold text-slate-800">{attendedPerson(apt)}</p>
                   <p className="truncate text-xs text-slate-500">{apt.serviceName}</p>
                 </div>
 
@@ -227,7 +230,7 @@ function ClinicDashboardPage() {
             ))}
           </div>
         )}
-      </div>
+      </div>}
 
       <div className="grid gap-3 sm:grid-cols-3">
         {[

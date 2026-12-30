@@ -1,12 +1,13 @@
 import { createElement, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { authenticatedPatientId } from '../services/patientService'
+import { groupPatientOrders } from '../utils/patientOrders'
 import {
-  CalendarPlus,
+  AlertCircle,
   CreditCard,
   Download,
   ExternalLink,
   Heart,
-  PencilLine,
   Search,
   ShieldCheck,
   Smartphone,
@@ -30,16 +31,42 @@ import {
 } from '../hooks/usePatientAppointments'
 import { usePatientOrderFees, usePayOrderFee } from '../hooks/useOrderFees'
 import { maskCpf } from '../utils/patientSignupValidation'
-import { PATIENT_ATTENDANCE } from '../constants/billingConstants'
+import { formatCurrencyBRL } from '../utils/serviceValidation'
+import { ORDER_FEE_STATUS, PATIENT_ATTENDANCE } from '../constants/billingConstants'
+import PatientHeader from '../components/patient/PatientHeader'
+import { PatientEditButton } from '../components/patient/PatientActionButtons'
+import PatientDraftCard from '../components/patient/PatientDraftCard'
+import useExamCheckout from '../hooks/useExamCheckout'
+import { APPOINTMENT_STATUS, shouldPromptPatientAttendance } from '../services/appointmentStateMachine'
 
-function getInitials(name) {
-  const parts = String(name ?? '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-  if (parts.length === 0) return 'PC'
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+function getPatientNotice(appointments, orderFees, orderId) {
+  const hasFee = orderFees.some((fee) => fee.status === ORDER_FEE_STATUS.PENDENTE_PAGAMENTO)
+  const hasAttendance = appointments.some((item) => shouldPromptPatientAttendance(item))
+  if (hasFee || hasAttendance) {
+    const actions = []
+    if (hasFee) actions.push('Quite as taxas pendentes.')
+    if (hasAttendance) actions.push('Informe se compareceu aos exames anteriores.')
+    return {
+      type: 'warning',
+      icon: AlertCircle,
+      title: 'Resolva as pendências para enviar novos pedidos',
+      description: actions.join(' '),
+    }
+  }
+  const waiting = appointments.filter((item) => item.status === APPOINTMENT_STATUS.SOLICITADO)
+  if (waiting.length) {
+    const justSent = waiting.some((item) => item.orderId === orderId)
+    return {
+      type: 'success',
+      title: justSent ? `Pedido ${orderId} enviado com sucesso` : 'Solicitação enviada',
+      description: 'Aguardando confirmação da clínica. Acompanhe a situação de cada exame nos seus pedidos.',
+    }
+  }
+  return {
+    type: 'success',
+    title: 'Você está em dia',
+    description: 'Não há taxas ou confirmações de presença pendentes. Você pode solicitar novos exames.',
+  }
 }
 
 const PLATFORM_BENEFITS = [
@@ -65,13 +92,31 @@ const PLATFORM_BENEFITS = [
   },
 ]
 
-/** Destino mock para ROLE_USUARIO: boas-vindas com token ativo, taxa única, edição de perfil e catálogo. */
+/** Portal do titular com atendimento e cobrança por clínica dentro do pedido. */
 function PatientWelcomePage() {
+  const id = authenticatedPatientId()
+  return id ? <PatientPortal key={id} patientId={id} /> : <Navigate to="/" replace />
+}
+
+function PatientPortal({ patientId }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const { data: patient } = usePatientProfile()
-  const { data: appointments = [] } = usePatientAppointments(patient?.id)
-  const { data: orderFees = [] } = usePatientOrderFees(patient?.id)
+  const profile = usePatientProfile()
+  const patient = profile.data?.id === patientId ? profile.data : null
+  const { cartItems, openRequestReview, dialogs } = useExamCheckout(patient)
+  const showDraft = patient?.id && sessionStorage.getItem('gms_patient_authenticated') === 'true' && cartItems.length > 0
+  const appointmentQuery = usePatientAppointments(patient?.id)
+  const feeQuery = usePatientOrderFees(patient?.id)
+  const { data: appointments = [] } = appointmentQuery
+  const { data: orderFees = [] } = feeQuery
+  const orders = groupPatientOrders(appointments, orderFees)
+  const orderId = location.state?.orderId
+  const queries = [profile, appointmentQuery, feeQuery]
+  const notice = queries.some((query) => query.isError)
+    ? { type: 'warning', icon: AlertCircle, title: 'Não foi possível consultar suas pendências', description: queries.find(query => query.isError)?.error?.message || 'Recarregue a página para tentar novamente.' }
+    : queries.some((query) => query.isPending || query.isFetching)
+      ? null
+      : getPatientNotice(appointments, orderFees, orderId)
   const payOrderFeeMutation = usePayOrderFee()
   const updateProfileMutation = useUpdatePatientProfile()
   const attendanceMutation = useSubmitPatientAttendance()
@@ -94,7 +139,6 @@ function PatientWelcomePage() {
   const cpf = patient?.cpf ? maskCpf(patient.cpf) : '—'
   const phone = patient?.phone || '—'
   const insuranceNames = getInsuranceNames(patient?.insuranceIds || ['ins-particular'])
-  const initials = getInitials(fullName)
 
   const showToast = (message, type = 'success') =>
     setToast({ isVisible: true, message, type })
@@ -104,11 +148,14 @@ function PatientWelcomePage() {
     navigate('/')
   }
 
-  const handlePayOrderFee = async (orderId) => {
-    setPayingOrderId(orderId)
+  const handlePayOrderFee = async ({ orderId, clinicId }) => {
+    setPayingOrderId(`${orderId}:${clinicId}`)
     try {
-      await payOrderFeeMutation.mutateAsync(orderId)
-      showToast(`Taxa de R$ 5,00 do pedido ${orderId} quitada com sucesso via PIX.`)
+      const { fee, remaining, attendancePending } = await payOrderFeeMutation.mutateAsync({ orderId, clinicId })
+      const message = [`PIX de ${formatCurrencyBRL(fee.feeAmount)} confirmado para ${fee.clinicName} (${orderId}).`]
+      if (remaining) message.push(remaining === 1 ? 'Ainda há 1 taxa pendente.' : `Ainda há ${remaining} taxas pendentes.`)
+      if (attendancePending) message.push('Informe se compareceu aos atendimentos anteriores.')
+      showToast(message.join(' '))
     } catch (error) {
       showToast(error?.message || 'Não foi possível quitar a taxa agora.', 'error')
     } finally {
@@ -138,58 +185,17 @@ function PatientWelcomePage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 md:px-6">
-        <div className="flex items-center gap-3">
-          <div
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-800"
-            title="Iniciais do paciente"
-            aria-hidden
-          >
-            {initials}
-          </div>
-          <div className="min-w-0">
-            <p className="truncate font-semibold text-slate-900">{fullName || 'Paciente'}</p>
-            <p className="text-xs text-slate-500">Portal do paciente</p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer"
-        >
-          Sair
-        </button>
-      </header>
+      <PatientHeader fullName={fullName} onLogout={handleLogout} />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 pb-12 md:px-6">
-        <ClinicActionBanner
-          type="success"
-          badge="Cadastro concluído"
-          title="Cadastro concluído com sucesso! Seja muito bem-vindo(a) à Gerenciar Mais Saúde!"
-          description="Você já pode pesquisar exames, comparar valores e solicitar seus agendamentos pelo site. Acompanhe seu token presencial e a taxa única do pedido logo abaixo."
-          actions={
-            <>
-              <Link
-                to="/?nicho=paciente#catalogo-paciente"
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700"
-              >
-                <CalendarPlus className="h-4 w-4" aria-hidden="true" />
-                Agendar exames
-              </Link>
-              <button
-                type="button"
-                onClick={() => setIsEditProfileOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 cursor-pointer"
-              >
-                <PencilLine className="h-4 w-4" aria-hidden="true" />
-                Alterar cadastro
-              </button>
-            </>
-          }
-        />
+        {notice ? (
+          <ClinicActionBanner badge={null} {...notice} />
+        ) : (
+          <p role="status" className="text-sm text-slate-600">Consultando seus pedidos…</p>
+        )}
 
         <PatientTopPriorityBar
+          orders={orders}
           appointments={appointments}
           orderFees={orderFees}
           onPayOrderFee={handlePayOrderFee}
@@ -214,9 +220,18 @@ function PatientWelcomePage() {
           </span>
         </div>
 
+        {showDraft && (
+          <PatientDraftCard
+            items={cartItems}
+            onEdit={() => navigate('/paciente/catalogo', { state: { editDraft: true } })}
+            onReview={openRequestReview}
+          />
+        )}
+        {dialogs}
         <PatientRecentOrdersCard
-          appointments={appointments}
-          orderFees={orderFees}
+          key={orderId}
+          initialOrderId={orderId}
+          orders={orders}
           onPayOrderFee={handlePayOrderFee}
           payingOrderId={payingOrderId}
           onDeclareAttendance={setAttendanceTarget}
@@ -237,14 +252,9 @@ function PatientWelcomePage() {
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsEditProfileOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer"
-                >
-                  <PencilLine className="h-3.5 w-3.5" aria-hidden="true" />
+                <PatientEditButton onClick={() => setIsEditProfileOpen(true)}>
                   Alterar cadastro
-                </button>
+                </PatientEditButton>
               </div>
 
               <dl className="mt-4 divide-y divide-slate-100 text-sm">
@@ -291,12 +301,6 @@ function PatientWelcomePage() {
                 <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
                 <span>Seus dados pessoais estão protegidos com criptografia e LGPD.</span>
               </div>
-              <Link
-                to="/?nicho=paciente#catalogo-paciente"
-                className="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline"
-              >
-                Buscar novos exames
-              </Link>
             </div>
           </section>
 

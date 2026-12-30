@@ -1,8 +1,12 @@
-import { DEFAULT_APPOINTMENTS } from '../data/appointments'
-import { MOCK_SERVICES_CATALOG } from '../data/catalogData'
-import { getAvailableClinicSlots } from '../data/clinicAvailability'
+import { maskCpf } from '../utils/patientSignupValidation'
+import { requirePatientId } from './patientService'
+import { newOrderFee } from '../data/orderFixtures'
+import { getRegisteredClinic, requireClinicId } from './clinicService'
+import { readOrders, saveOrders, sameGroup, readAttempts, writeAttempts } from './orderStore'
+import { validateCartItem } from '../data/catalogOffers'
 import { INSURANCES } from '../data/insurances'
 import {
+  ORDER_FEE_STATUS,
   CHECK_IN_METHOD,
   PATIENT_ATTENDANCE,
   generateCheckInToken,
@@ -10,19 +14,24 @@ import {
 import {
   APPOINTMENT_STATUS,
   canTransition,
+  receptionAction,
   shouldPromptPatientAttendance,
 } from './appointmentStateMachine'
-import {
-  activateOrderFeeOnConfirm,
-  ensureOrderFeeCreated,
-  exemptOrderFeeIfAllCancelled,
-  getPendingOrderFeesSync,
-} from './orderFeeService'
 
-const APPOINTMENTS_STORAGE_KEY = 'gerenciar_saude_appointments_v1'
-const TOKEN_ATTEMPTS_STORAGE_KEY = 'gerenciar_saude_token_attempts_v1'
-const MAX_TOKEN_FAILURES = 5
-const MOCK_DELAY_MS = 250
+const wait = () => new Promise(resolve => setTimeout(resolve, 250))
+
+// Revalidar a sessão após a espera do mock antes de acessar o snapshot.
+async function clinicOrders(expectedId = requireClinicId()) {
+  await wait()
+  if (requireClinicId() !== expectedId) throw new Error('A sessão da clínica mudou. Entre novamente.')
+  return { state: readOrders(), clinicId: expectedId }
+}
+
+function findAppointment(state, id, clinicId) {
+  const item = state.appointments.find(row => row.id === id && row.clinicId === clinicId)
+  if (!item) throw new Error('Agendamento não encontrado.')
+  return item
+}
 
 function createId(prefix) {
   return `${prefix}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
@@ -30,7 +39,8 @@ function createId(prefix) {
 
 function createReadableOrderId(existing = []) {
   const year = new Date().getFullYear()
-  const baseNumber = 107 + existing.length
+  const baseNumber = 1 + existing.reduce((max, item) =>
+    item.orderId.startsWith(`ORD-${year}-`) ? Math.max(max, Number(item.orderId.slice(-6))) : max, 106)
   return `ORD-${year}-${String(baseNumber).padStart(6, '0')}`
 }
 
@@ -64,553 +74,374 @@ function normalizeAppointmentRecord(item) {
   }
 }
 
-function getClinicForService(serviceId, clinicId) {
-  const service = MOCK_SERVICES_CATALOG.find((item) => item.id === serviceId && item.clinic.id === clinicId)
-  if (!service) return null
-  return { ...service.clinic, active: true, statusAprovacao: 'APROVADO' }
-}
-
-function validateOrderItem(item) {
-  const clinic = getClinicForService(item.serviceId, item.clinicId)
-  if (!clinic || clinic.active !== true || clinic.statusAprovacao !== 'APROVADO') {
-    throw new Error(`O exame ${item.examName} não está mais disponível para agendamento no momento.`)
-  }
-
-  const service = MOCK_SERVICES_CATALOG.find((entry) => entry.id === item.serviceId)
-  const serviceInsuranceIds = (service?.insurances || []).map((insuranceId) =>
-    insuranceId.startsWith('ins-') ? insuranceId : `ins-${insuranceId}`
-  )
-  const day = getAvailableClinicSlots(item.clinicId, new Date(), item.selectedPeriod || '').find((availableDay) => availableDay.date === item.selectedDate)
-  if (!day || !day.timeSlots.includes(item.selectedTimeSlot)) {
-    throw new Error(`O horário selecionado para ${item.examName} não está mais disponível. Escolha outra opção.`)
-  }
-
-  if (item.paymentType === 'PARTICULAR' && !serviceInsuranceIds.includes('ins-particular')) {
-    throw new Error(`O serviço ${item.examName} não oferece pagamento particular.`)
-  }
-  if (item.paymentType === 'CONVENIO' && !serviceInsuranceIds.includes(item.selectedInsuranceId)) {
-    throw new Error(`O convênio selecionado para ${item.examName} não está disponível.`)
-  }
-  if (!['PARTICULAR', 'CONVENIO'].includes(item.paymentType)) {
-    throw new Error(`Escolha uma forma de pagamento disponível para ${item.examName}.`)
-  }
-}
-
-const SERVICE_CATEGORY_FROM_CART = {
-  LAB: 'laboratorio',
-  IMG: 'imagem',
-  CARDIO: 'cardiologia',
-  CONSULT: 'consultas',
-  OUTROS: 'outros',
-}
-
-function loadAppointmentsFromStorage() {
-  try {
-    const raw = localStorage.getItem(APPOINTMENTS_STORAGE_KEY)
-    if (raw === null) {
-      localStorage.setItem(APPOINTMENTS_STORAGE_KEY, JSON.stringify(DEFAULT_APPOINTMENTS))
-      return DEFAULT_APPOINTMENTS.map(normalizeAppointmentRecord)
-    }
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return DEFAULT_APPOINTMENTS.map(normalizeAppointmentRecord)
-    return parsed.map(normalizeAppointmentRecord)
-  } catch {
-    return DEFAULT_APPOINTMENTS.map(normalizeAppointmentRecord)
-  }
-}
-
-function saveAppointmentsToStorage(appointments) {
-  try {
-    localStorage.setItem(APPOINTMENTS_STORAGE_KEY, JSON.stringify(appointments))
-  } catch (error) {
-    console.error('Erro ao salvar agendamentos no localStorage:', error)
-  }
-}
-
-function readTokenAttempts() {
-  try {
-    const raw = localStorage.getItem(TOKEN_ATTEMPTS_STORAGE_KEY)
-    const parsed = raw ? JSON.parse(raw) : { failures: 0, locked: false }
-    return {
-      failures: Number(parsed?.failures) || 0,
-      locked: Boolean(parsed?.locked),
-    }
-  } catch {
-    return { failures: 0, locked: false }
-  }
-}
-
-function writeTokenAttempts(state) {
-  try {
-    localStorage.setItem(TOKEN_ATTEMPTS_STORAGE_KEY, JSON.stringify(state))
-  } catch {
-    // noop
-  }
-}
-
-export function resetTokenCheckInLock() {
-  writeTokenAttempts({ failures: 0, locked: false })
-}
-
 export function getTokenCheckInAttemptState() {
-  return readTokenAttempts()
+  return readAttempts(requireClinicId())
 }
 
-/**
- * Cria um pedido único e persiste seus agendamentos + taxa única de R$ 5,00 (SPEC-09).
- * Bloqueia se houver taxa PENDENTE_PAGAMENTO ou confirmação de presença pendente do paciente.
- */
-export function createAppointmentOrder({ items, patient }) {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      try {
-        if (!Array.isArray(items) || items.length === 0) {
-          throw new Error('Adicione ao menos um exame ao carrinho.')
-        }
-        if (!patient?.id || !patient?.fullName) {
-          throw new Error('Acesse sua conta de paciente para solicitar os agendamentos.')
-        }
-
-        const pendingFees = getPendingOrderFeesSync(patient.id)
-        if (pendingFees.length > 0) {
-          const error = new Error(
-            `Você possui ${pendingFees.length === 1 ? 'uma taxa de agendamento de R$ 5,00 pendente' : `${pendingFees.length} taxas de agendamento de R$ 5,00 pendentes`}. Quite no seu portal para liberar novos pedidos.`,
-          )
-          error.code = 'FEE_PAYMENT_PENDING'
-          error.pendingOrderIds = pendingFees.map((fee) => fee.orderId)
-          throw error
-        }
-
-        const stored = loadAppointmentsFromStorage()
-        const pendingAttendanceItems = stored.filter(
-          (appointment) =>
-            appointment.patientId === patient.id && shouldPromptPatientAttendance(appointment),
-        )
-        if (pendingAttendanceItems.length > 0) {
-          const error = new Error(
-            'Confirme no seu portal se compareceu ao agendamento anterior já encerrado antes de concluir um novo pedido.',
-          )
-          error.code = 'ATTENDANCE_PENDING'
-          throw error
-        }
-
-        items.forEach((item) => {
-          if (!item.selectedDate || !item.selectedTimeSlot) {
-            throw new Error(`Selecione uma data e um horário disponíveis para ${item.examName}.`)
-          }
-          validateOrderItem(item)
-        })
-
-        const now = new Date().toISOString()
-        const orderId = createReadableOrderId(stored)
-        const appointments = items.map((item) => {
-          const insurance = INSURANCES.find((entry) => entry.id === item.selectedInsuranceId)
-          const appointmentId = createId('apt')
-          const price = item.paymentType === 'PARTICULAR' ? Number(item.privatePrice) || 0 : 0
-          return {
-            id: appointmentId,
-            appointmentId,
-            orderId,
-            patientId: patient.id,
-            patientName: patient.fullName,
-            patientPhone: patient.phone || '(71) 99999-0000',
-            clinicId: item.clinicId,
-            clinicName: item.clinicName,
-            examId: item.examId,
-            examName: item.examName,
-            serviceName: item.examName,
-            serviceCategory: SERVICE_CATEGORY_FROM_CART[item.category] || 'outros',
-            selectedDate: item.selectedDate,
-            date: item.selectedDate,
-            selectedTimeSlot: item.selectedTimeSlot,
-            time: item.selectedTimeSlot,
-            selectedPeriod: item.selectedPeriod || '',
-            paymentType: item.paymentType,
-            insuranceId: item.paymentType === 'CONVENIO' ? item.selectedInsuranceId : '',
-            insurance: item.paymentType === 'CONVENIO' ? insurance?.name || 'Convênio' : 'Particular',
-            price,
-            paymentMethod:
-              item.paymentType === 'CONVENIO'
-                ? `Guia Convênio ${insurance?.name || ''}`.trim()
-                : 'Pagamento direto na clínica (Particular)',
-            descriptionPrep: item.descriptionPrep || '',
-            prepInstructions: item.descriptionPrep || '',
-            checkInToken: null,
-            checkedInAt: null,
-            checkInMethod: null,
-            patientAttendance: null,
-            attendanceDispute: false,
-            createdAt: now,
-            status: APPOINTMENT_STATUS.SOLICITADO,
-          }
-        })
-
-        saveAppointmentsToStorage([...appointments, ...stored])
-        ensureOrderFeeCreated(orderId, patient.id)
-        resolve({ orderId, appointments, createdAt: now })
-      } catch (error) {
-        reject(error)
-      }
-    }, MOCK_DELAY_MS)
-  })
+function beneficiarySnapshot(item) {
+  if (item.beneficiaryType == null || item.beneficiaryType === 'SELF') {
+    return { beneficiaryType: 'SELF' }
+  }
+  if (item.beneficiaryType !== 'THIRD_PARTY' || item.beneficiaryAuthorized !== true ||
+      !/^\s*\S+\s+\S+/.test(item.beneficiaryName ?? '') || !item.beneficiaryBirthDate ||
+      (item.beneficiaryCpf != null && !/^\d{11}$/.test(item.beneficiaryCpf))) {
+    throw new Error('Confira os dados e a autorização do beneficiário.')
+  }
+  return {
+    beneficiaryType: 'THIRD_PARTY',
+    beneficiaryName: item.beneficiaryName.trim(),
+    beneficiaryBirthDate: item.beneficiaryBirthDate,
+    beneficiaryRelationship: item.beneficiaryRelationship ?? null,
+    beneficiaryCpfMasked: item.beneficiaryCpf ? maskCpf(item.beneficiaryCpf) : null,
+  }
 }
 
-export function getAppointmentsForPatient(patientId) {
-  return getAppointments().then((appointments) =>
-    appointments.filter((appointment) => appointment.patientId === patientId),
+export async function createAppointmentOrder({ items, patient }) {
+  await wait()
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('Adicione ao menos um exame ao carrinho.')
+  }
+  if (!patient?.id || !patient?.fullName) {
+    throw new Error('Acesse sua conta de paciente para solicitar os agendamentos.')
+  }
+
+  const offers = items.map(validateCartItem)
+  const state = readOrders()
+  const pendingFees = state.orderFees.filter(fee =>
+    fee.patientId === patient.id && fee.status === ORDER_FEE_STATUS.PENDENTE_PAGAMENTO)
+  if (pendingFees.length > 0) {
+    const groups = pendingFees.map(fee => `${fee.orderId} — ${fee.clinicName}`)
+    const error = new Error(
+      `${groups.length === 1 ? 'Taxa pendente' : 'Taxas pendentes'}: ${groups.join(' · ')}. Quite no seu portal. Sua lista foi mantida.`,
+    )
+    error.code = 'FEE_PAYMENT_PENDING'
+    error.pendingOrderIds = [...new Set(pendingFees.map(fee => fee.orderId))]
+    error.pendingGroups = pendingFees.map(({ orderId, clinicId }) => ({ orderId, clinicId }))
+    throw error
+  }
+
+  const stored = state.appointments
+  const pendingAttendanceItems = stored.filter(
+    (appointment) =>
+      appointment.patientId === patient.id && shouldPromptPatientAttendance(appointment),
   )
-}
+  if (pendingAttendanceItems.length > 0) {
+    const error = new Error(
+      'Confirme no seu portal se compareceu ao agendamento anterior já encerrado antes de concluir um novo pedido.',
+    )
+    error.code = 'ATTENDANCE_PENDING'
+    throw error
+  }
 
-export function getAppointments() {
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      const data = loadAppointmentsFromStorage()
-      resolve([...data])
-    }, MOCK_DELAY_MS)
+  const now = new Date().toISOString()
+  const orderId = createReadableOrderId(stored)
+  const appointments = items.map((item, index) => {
+    const offer = offers[index]
+    const insurance = INSURANCES.find((entry) => entry.id === item.selectedInsuranceId)
+    const appointmentId = createId('apt')
+    const price = item.paymentType === 'PARTICULAR' ? offer.privatePrice : 0
+    return {
+      id: appointmentId,
+      appointmentId,
+      orderId,
+      patientId: patient.id,
+      patientName: patient.fullName,
+      ...beneficiarySnapshot(item),
+      patientPhone: patient.phone || '(71) 99999-0000',
+      clinicId: item.clinicId,
+      clinicName: item.clinicName,
+      examId: item.examId,
+      examName: item.examName,
+      serviceName: item.examName,
+      serviceCategory: offer.category,
+      selectedDate: item.selectedDate,
+      date: item.selectedDate,
+      selectedTimeSlot: item.selectedTimeSlot,
+      time: item.selectedTimeSlot,
+      selectedPeriod: item.selectedPeriod || '',
+      paymentType: item.paymentType,
+      insuranceId: item.paymentType === 'CONVENIO' ? item.selectedInsuranceId : '',
+      insurance: item.paymentType === 'CONVENIO' ? insurance?.name || 'Convênio' : 'Particular',
+      price,
+      paymentMethod:
+        item.paymentType === 'CONVENIO'
+          ? `Guia Convênio ${insurance?.name || ''}`.trim()
+          : 'Pagamento direto na clínica (Particular)',
+      descriptionPrep: offer.descriptionPrep,
+      prepInstructions: offer.descriptionPrep,
+      checkedInAt: null,
+      checkInMethod: null,
+      patientAttendance: null,
+      attendanceDispute: false,
+      createdAt: now,
+      status: APPOINTMENT_STATUS.SOLICITADO,
+    }
   })
+  const groups = new Map(appointments.map(item => [item.clinicId, item]))
+  const orderFees = Array.from(groups.values(), newOrderFee)
+  state.appointments.unshift(...appointments)
+  state.orderFees.unshift(...orderFees)
+  saveOrders(state)
+  return { orderId, appointments, createdAt: now, orderFees, clinicTokens: [] }
 }
 
-export function saveAppointment(payload) {
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      const appointments = loadAppointmentsFromStorage()
-      let updatedList = []
-      let saved = null
+export async function getAppointmentsForPatient(patientId) {
+  await wait()
+  requirePatientId(patientId)
+  const { appointments, clinicTokens } = readOrders()
+  return appointments.filter(item => item.patientId === patientId).map(item => ({
+    ...normalizeAppointmentRecord(item),
+    checkInToken: clinicTokens.find(entry => sameGroup(entry, item))?.checkInToken ?? null,
+  }))
+}
 
-      if (payload.id) {
-        updatedList = appointments.map((item) => {
-          if (item.id === payload.id) {
-            saved = normalizeAppointmentRecord({
-              ...item,
-              ...payload,
-              updatedAt: new Date().toISOString(),
-            })
-            return saved
-          }
-          return item
-        })
-      } else {
-        const appointmentId = `apt-${Date.now()}`
-        const targetDate = payload.date || new Date().toISOString().split('T')[0]
-        const targetTime = payload.time || '10:00'
-        saved = normalizeAppointmentRecord({
-          id: appointmentId,
-          appointmentId,
-          orderId: payload.orderId || createReadableOrderId(appointments),
-          patientId: payload.patientId || 'pat-default',
-          patientName: payload.patientName.trim(),
-          patientPhone: payload.patientPhone || '(71) 99999-0000',
-          patientCpf: payload.patientCpf || '***.***.***-**',
-          serviceName: payload.serviceName.trim(),
-          examName: payload.serviceName.trim(),
-          serviceCategory: payload.serviceCategory || 'outros',
-          date: targetDate,
-          selectedDate: targetDate,
-          time: targetTime,
-          selectedTimeSlot: targetTime,
-          status: payload.status || APPOINTMENT_STATUS.SOLICITADO,
-          paymentType: payload.insurance && payload.insurance !== 'Particular' ? 'CONVENIO' : 'PARTICULAR',
-          insurance: payload.insurance || 'Particular',
-          price: parseFloat(payload.price) || 100.0,
-          paymentMethod: payload.paymentMethod || 'Pagamento direto na clínica',
-          prepInstructions: payload.prepInstructions || 'Trazer documento com foto.',
-          descriptionPrep: payload.prepInstructions || 'Trazer documento com foto.',
-          notes: payload.notes || '',
-          createdAt: new Date().toISOString(),
-        })
-        updatedList = [saved, ...appointments]
-      }
+export async function getAppointments(expectedId) {
+  const { state, clinicId } = await clinicOrders(expectedId)
+  return state.appointments.filter(item => item.clinicId === clinicId).map(normalizeAppointmentRecord)
+}
 
-      saveAppointmentsToStorage(updatedList)
-      resolve(saved)
-    }, MOCK_DELAY_MS)
+export async function saveAppointment(payload) {
+  const { state, clinicId } = await clinicOrders()
+  if (payload.id) {
+    const item = findAppointment(state, payload.id, clinicId)
+    for (const key of ['patientName', 'patientPhone', 'notes', 'date', 'time', 'serviceName', 'price']) {
+      if (payload[key] !== undefined) item[key] = payload[key]
+    }
+    Object.assign(item, { selectedDate: item.date, selectedTimeSlot: item.time, examName: item.serviceName,
+      updatedAt: new Date().toISOString() })
+    saveOrders(state)
+    return item
+  }
+  const appointmentId = `apt-${Date.now()}`
+  const targetDate = payload.date || new Date().toISOString().split('T')[0]
+  const targetTime = payload.time || '10:00'
+  const saved = normalizeAppointmentRecord({
+    id: appointmentId,
+    appointmentId,
+    orderId: createReadableOrderId(state.appointments),
+    clinicId,
+    clinicName: getRegisteredClinic().tradeName,
+    patientId: payload.patientId || 'pat-default',
+    patientName: payload.patientName.trim(),
+    patientPhone: payload.patientPhone || '(71) 99999-0000',
+    patientCpf: payload.patientCpf || '***.***.***-**',
+    serviceName: payload.serviceName.trim(),
+    examName: payload.serviceName.trim(),
+    serviceCategory: payload.serviceCategory || 'outros',
+    date: targetDate,
+    selectedDate: targetDate,
+    time: targetTime,
+    selectedTimeSlot: targetTime,
+    status: APPOINTMENT_STATUS.SOLICITADO,
+    paymentType: payload.insurance && payload.insurance !== 'Particular' ? 'CONVENIO' : 'PARTICULAR',
+    insurance: payload.insurance || 'Particular',
+    price: parseFloat(payload.price) || 100.0,
+    paymentMethod: payload.paymentMethod || 'Pagamento direto na clínica',
+    prepInstructions: payload.prepInstructions || 'Trazer documento com foto.',
+    descriptionPrep: payload.prepInstructions || 'Trazer documento com foto.',
+    notes: payload.notes || '',
+    createdAt: new Date().toISOString(),
   })
+  state.appointments.unshift(saved)
+  state.orderFees.unshift(newOrderFee(saved))
+  saveOrders(state)
+  return saved
 }
 
-/**
- * Transição de status da Máquina de Estados (SPEC-09 §4.1):
- * SOLICITADO -> CONFIRMADO_CLINICA (gera checkInToken de 6 chars por orderId e ativa orderFee -> PENDENTE_PAGAMENTO)
- * CONFIRMADO_CLINICA -> REALIZADO (exige checkedInAt preenchido) | NAO_COMPARECEU | CANCELADO
- * NAO_COMPARECEU -> REALIZADO (somente via checkInByToken / MANUAL_REVERSAL)
- */
-export function updateAppointmentStatus(id, newStatus, reasonOrOptions = '') {
-  const options =
-    typeof reasonOrOptions === 'string'
-      ? { reason: reasonOrOptions }
-      : reasonOrOptions || {}
-
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      const appointments = loadAppointmentsFromStorage()
-      const appointment = appointments.find((item) => item.id === id)
-
-      if (!appointment) {
-        reject(new Error('Agendamento não encontrado.'))
-        return
-      }
-
-      const role = options.role || 'CLINIC'
-      const checkedInAt = options.checkedInAt || appointment.checkedInAt
-      const checkInMethod = options.checkInMethod || appointment.checkInMethod
-
-      if (
-        !canTransition(appointment.status, newStatus, role, {
-          checkedInAt,
-          checkInMethod,
-        })
-      ) {
-        let message = 'Esta alteração não é permitida para o status atual do agendamento.'
-        if (
-          appointment.status === APPOINTMENT_STATUS.CONFIRMADO_CLINICA &&
-          newStatus === APPOINTMENT_STATUS.REALIZADO &&
-          !checkedInAt
-        ) {
-          message = 'Registre primeiro a chegada (check-in por token ou busca manual) antes de marcar o exame como realizado.'
-        } else if (
-          appointment.status === APPOINTMENT_STATUS.NAO_COMPARECEU &&
-          newStatus === APPOINTMENT_STATUS.REALIZADO
-        ) {
-          message = 'A reversão de ausência exige a validação presencial do token de 6 caracteres no guichê.'
-        }
-        reject(new Error(message))
-        return
-      }
-
-      const now = new Date().toISOString()
-      const orderKey = appointment.orderId || appointment.id
-      let orderToken = appointment.checkInToken
-
-      if (newStatus === APPOINTMENT_STATUS.CONFIRMADO_CLINICA) {
-        if (!orderToken) {
-          const siblingWithToken = appointments.find(
-            (item) => (item.orderId || item.id) === orderKey && item.checkInToken,
-          )
-          orderToken =
-            siblingWithToken?.checkInToken ||
-            generateCheckInToken(appointments.map((item) => item.checkInToken))
-        }
-        activateOrderFeeOnConfirm(orderKey, appointment.patientId)
-      }
-
-      const attendanceDispute =
-        (newStatus === APPOINTMENT_STATUS.NAO_COMPARECEU &&
-          appointment.patientAttendance === PATIENT_ATTENDANCE.ATTENDED) ||
-        (newStatus === APPOINTMENT_STATUS.REALIZADO &&
-          appointment.patientAttendance === PATIENT_ATTENDANCE.NOT_ATTENDED) ||
-        checkInMethod === CHECK_IN_METHOD.MANUAL_REVERSAL ||
-        Boolean(appointment.attendanceDispute)
-
-      const updatedItem = normalizeAppointmentRecord({
-        ...appointment,
-        status: newStatus,
-        checkInToken: orderToken ?? appointment.checkInToken,
-        checkedInAt:
-          newStatus === APPOINTMENT_STATUS.REALIZADO
-            ? checkedInAt || now
-            : appointment.checkedInAt,
-        checkInMethod:
-          newStatus === APPOINTMENT_STATUS.REALIZADO
-            ? checkInMethod || CHECK_IN_METHOD.TOKEN
-            : appointment.checkInMethod,
-        attendanceDispute,
-        cancelReason: newStatus === APPOINTMENT_STATUS.CANCELADO ? options.reason || '' : appointment.cancelReason,
-        updatedAt: now,
+export async function updateAppointmentStatus(id, newStatus, reasonOrOptions = '') {
+  const options = typeof reasonOrOptions === 'string' ? { reason: reasonOrOptions } : reasonOrOptions || {}
+  const { state, clinicId } = await clinicOrders()
+  const appointment = findAppointment(state, id, clinicId)
+  const { checkedInAt, checkInMethod } = appointment
+  if (!canTransition(appointment.status, newStatus, 'CLINIC', { checkedInAt, checkInMethod })) {
+    if (appointment.status === APPOINTMENT_STATUS.CONFIRMADO_CLINICA &&
+        newStatus === APPOINTMENT_STATUS.REALIZADO && !checkedInAt) {
+      throw Object.assign(new Error('Registre primeiro a chegada pelo token ou busca manual.'), {
+        code: 'CHECK_IN_REQUIRED',
       })
+    }
+    throw Object.assign(new Error('Esta alteração não é permitida para o status atual do agendamento.'), {
+      code: 'INVALID_TRANSITION',
+    })
+  }
 
-      const updatedList = appointments.map((item) => {
-        if (item.id === id) return updatedItem
-        if (
-          newStatus === APPOINTMENT_STATUS.CONFIRMADO_CLINICA &&
-          orderToken &&
-          (item.orderId || item.id) === orderKey &&
-          !item.checkInToken
-        ) {
-          return { ...item, checkInToken: orderToken }
-        }
-        return item
-      })
+  const reason = typeof options.reason === 'string' ? options.reason.trim() : ''
+  if (newStatus === APPOINTMENT_STATUS.CANCELADO && (!reason || reason.length > 300)) {
+    throw Object.assign(new Error('Informe o motivo do cancelamento em até 300 caracteres.'), {
+      code: 'VALIDATION_ERROR',
+    })
+  }
 
-      saveAppointmentsToStorage(updatedList)
+  const now = new Date().toISOString()
+  const group = item => sameGroup(appointment, item)
+  const fee = state.orderFees.find(group)
+  if (newStatus === APPOINTMENT_STATUS.CONFIRMADO_CLINICA && !state.clinicTokens.some(group)) {
+    state.clinicTokens.push({
+      orderId: appointment.orderId, clinicId, clinicName: appointment.clinicName,
+      tokenIssuedAt: now, checkInToken: generateCheckInToken(state.clinicTokens.map(t => t.checkInToken)),
+    })
+    if (fee.status === ORDER_FEE_STATUS.AGUARDANDO_CONFIRMACAO) {
+      Object.assign(fee, { status: ORDER_FEE_STATUS.PENDENTE_PAGAMENTO, updatedAt: now })
+    }
+  }
 
-      if (newStatus === APPOINTMENT_STATUS.CANCELADO) {
-        const orderItems = updatedList.filter((item) => (item.orderId || item.id) === orderKey)
-        exemptOrderFeeIfAllCancelled(orderKey, orderItems)
-      }
+  const attendanceDispute =
+    (newStatus === APPOINTMENT_STATUS.NAO_COMPARECEU &&
+      appointment.patientAttendance === PATIENT_ATTENDANCE.ATTENDED) ||
+    (newStatus === APPOINTMENT_STATUS.REALIZADO &&
+      appointment.patientAttendance === PATIENT_ATTENDANCE.NOT_ATTENDED) ||
+    checkInMethod === CHECK_IN_METHOD.MANUAL_REVERSAL ||
+    Boolean(appointment.attendanceDispute)
 
-      resolve(updatedItem)
-    }, MOCK_DELAY_MS)
+  const updatedItem = normalizeAppointmentRecord({
+    ...appointment,
+    status: newStatus,
+    checkedInAt:
+      newStatus === APPOINTMENT_STATUS.REALIZADO
+        ? checkedInAt || now
+        : appointment.checkedInAt,
+    checkInMethod:
+      newStatus === APPOINTMENT_STATUS.REALIZADO
+        ? checkInMethod || CHECK_IN_METHOD.TOKEN
+        : appointment.checkInMethod,
+    attendanceDispute,
+    cancelReason: newStatus === APPOINTMENT_STATUS.CANCELADO ? reason : appointment.cancelReason,
+    updatedAt: now,
   })
+  Object.assign(appointment, updatedItem)
+  if (newStatus === APPOINTMENT_STATUS.CANCELADO && fee.status === ORDER_FEE_STATUS.AGUARDANDO_CONFIRMACAO &&
+      state.appointments.filter(group).every(item => item.status === APPOINTMENT_STATUS.CANCELADO)) {
+    Object.assign(fee, { status: ORDER_FEE_STATUS.ISENTA, updatedAt: now, waivedReason: 'Cancelado antes da confirmação' })
+  }
+  saveOrders(state)
+  return appointment
 }
 
-/**
- * Etapa 1 da recepção: valida token de 6 caracteres.
- * - Em CONFIRMADO_CLINICA: registra checkedInAt e checkInMethod = TOKEN (habilita "Marcar realizado").
- * - Em NAO_COMPARECEU: aplica reversão por prova de guichê (REALIZADO + MANUAL_REVERSAL + attendanceDispute).
- * - Após 5 erros seguidos, bloqueia busca por token até desbloqueio/uso da busca manual.
- */
-export function checkInByToken(rawToken) {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      const attemptState = readTokenAttempts()
-      if (attemptState.locked) {
-        const error = new Error(
-          'Validação por token bloqueada temporariamente após 5 tentativas inválidas. Utilize o check-in manual por nome ou CPF.',
-        )
-        error.code = 'TOKEN_LOCKED'
-        reject(error)
-        return
-      }
-
-      const token = String(rawToken ?? '').trim().toUpperCase()
-      if (token.length !== 6) {
-        reject(new Error('Informe o código completo de 6 caracteres.'))
-        return
-      }
-
-      const appointments = loadAppointmentsFromStorage()
-      const matches = appointments.filter(
-        (item) => String(item.checkInToken ?? '').trim().toUpperCase() === token,
-      )
-
-      const eligible = matches.filter(
-        (item) =>
-          item.status === APPOINTMENT_STATUS.CONFIRMADO_CLINICA ||
-          item.status === APPOINTMENT_STATUS.NAO_COMPARECEU,
-      )
-
-      if (eligible.length === 0) {
-        const nextFailures = attemptState.failures + 1
-        const locked = nextFailures >= MAX_TOKEN_FAILURES
-        writeTokenAttempts({ failures: nextFailures, locked })
-        const error = new Error(
-          locked
-            ? 'Limite de 5 tentativas inválidas atingido. Use a busca manual para confirmar a chegada do paciente.'
-            : `Token não encontrado ou sem item elegível para check-in. Restam ${MAX_TOKEN_FAILURES - nextFailures} tentativa(s).`,
-        )
-        error.code = locked ? 'TOKEN_LOCKED' : 'TOKEN_INVALID'
-        reject(error)
-        return
-      }
-
-      resetTokenCheckInLock()
-      const now = new Date().toISOString()
-      const touchedIds = new Set(eligible.map((item) => item.id))
-      const updatedItems = []
-
-      const updatedList = appointments.map((item) => {
-        if (!touchedIds.has(item.id)) return item
-
-        if (item.status === APPOINTMENT_STATUS.NAO_COMPARECEU) {
-          const reversed = normalizeAppointmentRecord({
-            ...item,
-            status: APPOINTMENT_STATUS.REALIZADO,
-            checkedInAt: now,
-            checkInMethod: CHECK_IN_METHOD.MANUAL_REVERSAL,
-            attendanceDispute: true,
-            updatedAt: now,
-          })
-          updatedItems.push(reversed)
-          return reversed
-        }
-
-        const checkedIn = normalizeAppointmentRecord({
-          ...item,
-          checkedInAt: item.checkedInAt || now,
-          checkInMethod: item.checkInMethod || CHECK_IN_METHOD.TOKEN,
-          updatedAt: now,
-        })
-        updatedItems.push(checkedIn)
-        return checkedIn
-      })
-
-      saveAppointmentsToStorage(updatedList)
-      resolve({
-        token,
-        updatedItems,
-        reversedCount: updatedItems.filter(
-          (item) => item.checkInMethod === CHECK_IN_METHOD.MANUAL_REVERSAL,
-        ).length,
-      })
-    }, MOCK_DELAY_MS)
-  })
+function receptionError(code, message) {
+  return Object.assign(new Error(message), { code })
 }
 
-/** Etapa 1 alternativa: check-in manual registrado com justificativa pela clínica. */
-export function manualCheckIn(appointmentId, reason = 'Paciente identificado no guichê sem token') {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      const appointments = loadAppointmentsFromStorage()
-      const target = appointments.find((item) => item.id === appointmentId)
-      if (!target) {
-        reject(new Error('Agendamento não encontrado.'))
-        return
-      }
-      if (target.status !== APPOINTMENT_STATUS.CONFIRMADO_CLINICA) {
-        reject(new Error('O check-in manual só pode ser registrado para vagas confirmadas.'))
-        return
-      }
+const notFound = () => receptionError('TOKEN_NOT_FOUND', 'Token não encontrado.')
+const alreadyUsed = () => receptionError('TOKEN_ALREADY_USED', 'Nenhum procedimento disponível para esta chegada.')
+const incompatible = () => receptionError('INVALID_TRANSITION', 'A situação mudou. Consulte o token novamente.')
 
-      const now = new Date().toISOString()
-      const updatedItem = normalizeAppointmentRecord({
-        ...target,
-        checkedInAt: now,
-        checkInMethod: CHECK_IN_METHOD.MANUAL,
-        manualCheckInReason: reason?.trim() || 'Identificado no guichê sem token',
-        updatedAt: now,
-      })
-
-      saveAppointmentsToStorage(
-        appointments.map((item) => (item.id === appointmentId ? updatedItem : item)),
-      )
-      resetTokenCheckInLock()
-      resolve(updatedItem)
-    }, MOCK_DELAY_MS)
-  })
+async function resolveReception(request) {
+  const { state, clinicId } = await clinicOrders()
+  const attempts = readAttempts(clinicId)
+  const locked = () => receptionError('TOKEN_LOCKED', 'Validação bloqueada por 15 minutos.')
+  if (attempts.locked) throw locked()
+  const token = typeof request?.token === 'string' ? request.token.trim().toUpperCase() : ''
+  if (!/^[2-9A-HJ-NP-Z]{6}$/.test(token) || 'clinicId' in request) {
+    throw receptionError('VALIDATION_ERROR', 'Informe um código válido de 6 caracteres.')
+  }
+  const entry = state.clinicTokens.find(t => t.clinicId === clinicId && t.checkInToken === token)
+  if (!entry) {
+    writeAttempts(clinicId, attempts.failures + 1)
+    if (attempts.failures + 1 >= 5) throw locked()
+    throw notFound()
+  }
+  if (attempts.failures) writeAttempts(clinicId, 0)
+  return { state, entry, clinicId }
 }
 
-/** Declaração de comparecimento feita pelo paciente apenas para itens passados ainda em CONFIRMADO_CLINICA. */
-export function submitPatientAttendance(appointmentId, attendance) {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      if (!Object.values(PATIENT_ATTENDANCE).includes(attendance)) {
-        reject(new Error('Opção de comparecimento inválida.'))
-        return
-      }
-
-      const appointments = loadAppointmentsFromStorage()
-      const target = appointments.find((item) => item.id === appointmentId)
-      if (!target) {
-        reject(new Error('Agendamento não encontrado.'))
-        return
-      }
-      if (!shouldPromptPatientAttendance(target)) {
-        reject(new Error('Este agendamento não está elegível para declaração do paciente.'))
-        return
-      }
-
-      const now = new Date().toISOString()
-      const updatedItem = normalizeAppointmentRecord({
-        ...target,
-        patientAttendance: attendance,
-        patientAttendanceAt: now,
-        updatedAt: now,
-      })
-
-      saveAppointmentsToStorage(
-        appointments.map((item) => (item.id === appointmentId ? updatedItem : item)),
-      )
-      resolve(updatedItem)
-    }, MOCK_DELAY_MS)
-  })
+export async function previewCheckIn(request) {
+  const { state, entry } = await resolveReception(request)
+  const items = []
+  for (const item of state.appointments) {
+    if (!sameGroup(item, entry)) continue
+    const action = receptionAction(item)
+    if (!action) continue
+    const row = normalizeAppointmentRecord(item)
+    const beneficiaryType = row.beneficiaryType ?? 'SELF'
+    items.push({
+      appointmentId: row.appointmentId, beneficiaryType,
+      beneficiaryName: beneficiaryType === 'SELF' ? row.patientName : row.beneficiaryName,
+      examName: row.examName, selectedDate: row.selectedDate, selectedTimeSlot: row.selectedTimeSlot,
+      paymentType: row.paymentType, price: row.price, insuranceId: row.insuranceId || null,
+      descriptionPrep: row.descriptionPrep, status: row.status, action,
+    })
+  }
+  if (!items.length) throw alreadyUsed()
+  return { orderId: entry.orderId, items }
 }
 
-export function deleteAppointment(id) {
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      const appointments = loadAppointmentsFromStorage()
-      const updatedList = appointments.filter((item) => item.id !== id)
-      saveAppointmentsToStorage(updatedList)
-      resolve(true)
-    }, MOCK_DELAY_MS)
+export async function checkInByToken(request) {
+  const { state, entry, clinicId } = await resolveReception(request)
+  const { items } = request
+  if (!Array.isArray(items) || !items.length ||
+      items.some(i => typeof i?.appointmentId !== 'string' || !i.appointmentId.trim() ||
+        !['CHECK_IN', 'REVERSE_NO_SHOW'].includes(i.action) ||
+        Object.keys(i).some(key => !['appointmentId', 'action'].includes(key))) ||
+      new Set(items.map(i => i.appointmentId)).size !== items.length) {
+    throw receptionError('VALIDATION_ERROR', 'Selecione pelo menos um procedimento, sem repetições.')
+  }
+
+  // Resolver todo o lote no grupo antes de validar estados ou alterar qualquer item.
+  const group = new Map(state.appointments.filter(i => sameGroup(i, entry)).map(i => [i.appointmentId || i.id, i]))
+  const selected = items.map(i => group.get(i.appointmentId))
+  if (selected.some(item => !item)) throw notFound()
+  const now = new Date().toISOString()
+  selected.forEach((item, index) => {
+    const action = items[index].action
+    if (item.status === APPOINTMENT_STATUS.REALIZADO ||
+        (item.status === APPOINTMENT_STATUS.CONFIRMADO_CLINICA && item.checkedInAt)) throw alreadyUsed()
+    if (receptionAction(item) !== action) throw incompatible()
+    if (action === 'REVERSE_NO_SHOW' && !canTransition(item.status, APPOINTMENT_STATUS.REALIZADO,
+      'CLINIC', { checkedInAt: now, checkInMethod: CHECK_IN_METHOD.MANUAL_REVERSAL })) throw incompatible()
   })
+  if (requireClinicId() !== clinicId) throw notFound()
+  for (const item of selected) {
+    const reverse = item.status === APPOINTMENT_STATUS.NAO_COMPARECEU
+    if (reverse) {
+      item.status = APPOINTMENT_STATUS.REALIZADO
+      item.attendanceDispute = true
+    }
+    item.checkedInAt ||= now
+    item.checkInMethod = reverse ? CHECK_IN_METHOD.MANUAL_REVERSAL : CHECK_IN_METHOD.TOKEN
+    item.updatedAt = now
+  }
+  saveOrders(state)
+  return { orderId: entry.orderId, appointments: selected.map(normalizeAppointmentRecord) }
+}
+
+export async function manualCheckIn(appointmentId, reason) {
+  const { state, clinicId } = await clinicOrders()
+  const item = findAppointment(state, appointmentId, clinicId)
+  if (typeof reason !== 'string' || reason.trim().length < 5 || reason.trim().length > 300) {
+    throw receptionError('VALIDATION_ERROR', 'Informe um motivo de 5 a 300 caracteres.')
+  }
+  if (item.status !== APPOINTMENT_STATUS.CONFIRMADO_CLINICA || item.checkedInAt) {
+    throw new Error('O check-in manual exige uma vaga confirmada sem chegada registrada.')
+  }
+  const now = new Date().toISOString()
+  Object.assign(item, { checkedInAt: now, checkInMethod: CHECK_IN_METHOD.MANUAL,
+    manualCheckInReason: reason.trim(), updatedAt: now })
+  saveOrders(state)
+  return item
+}
+
+export async function submitPatientAttendance(appointmentId, attendance) {
+  await wait()
+  const state = readOrders()
+  const target = state.appointments.find(item => item.id === appointmentId)
+  requirePatientId(target?.patientId)
+  if (!target || !shouldPromptPatientAttendance(target) || !Object.values(PATIENT_ATTENDANCE).includes(attendance)) {
+    throw new Error('Este agendamento não está elegível para declaração do paciente.')
+  }
+  const now = new Date().toISOString()
+  Object.assign(target, { patientAttendance: attendance, patientAttendanceAt: now, updatedAt: now })
+  saveOrders(state)
+  return target
+}
+
+export async function deleteAppointment(id) {
+  const { state, clinicId } = await clinicOrders()
+  const target = findAppointment(state, id, clinicId)
+  state.appointments = state.appointments.filter(item => item !== target)
+  if (!state.appointments.some(item => sameGroup(item, target))) {
+    state.orderFees = state.orderFees.filter(item => !sameGroup(item, target))
+    state.clinicTokens = state.clinicTokens.filter(item => !sameGroup(item, target))
+  }
+  saveOrders(state)
+  return true
 }
